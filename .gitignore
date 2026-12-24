@@ -9,6 +9,7 @@ coverage/
 .cache/
 .turbo/
 *.tsbuildinfo
+/collabecode-server/data/
 
 # Local environment files
 .env

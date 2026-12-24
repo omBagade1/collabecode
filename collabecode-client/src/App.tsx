@@ -1,56 +1,18 @@
-import { useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Editor from '@monaco-editor/react'
+import {
+  createWorkspace,
+  createWorkspaceEntry,
+  deleteWorkspaceEntry,
+  listWorkspaceEntries,
+  listWorkspaces,
+  readWorkspaceFile,
+  renameWorkspaceEntry,
+  saveWorkspaceFile,
+  type Workspace,
+  type WorkspaceEntry,
+} from './lib/workspace-api'
 import './App.css'
-
-type CodeFile = {
-  id: string
-  name: string
-  language: string
-  content: string
-}
-
-const initialFiles: CodeFile[] = [
-  {
-    id: 'main',
-    name: 'main.js',
-    language: 'javascript',
-    content: `const greeting = "Hello, CollabCode!";
-
-function sayHello(name) {
-  return \`\${greeting} My name is \${name}.\`;
-}
-
-console.log(sayHello("developer"));
-`,
-  },
-  {
-    id: 'styles',
-    name: 'styles.css',
-    language: 'css',
-    content: `:root {
-  font-family: system-ui, sans-serif;
-  color: #e5e7eb;
-  background: #111827;
-}
-
-body {
-  margin: 0;
-  min-height: 100vh;
-}
-`,
-  },
-  {
-    id: 'readme',
-    name: 'README.md',
-    language: 'markdown',
-    content: `# My project
-
-Welcome to your CollabCode workspace.
-
-Edit a file from the explorer to get started.
-`,
-  },
-]
 
 const languages = [
   { value: 'javascript', label: 'JavaScript' },
@@ -60,20 +22,485 @@ const languages = [
   { value: 'css', label: 'CSS' },
   { value: 'json', label: 'JSON' },
   { value: 'markdown', label: 'Markdown' },
+  { value: 'plaintext', label: 'Plain Text' },
 ]
 
-function App() {
-  const [files, setFiles] = useState(initialFiles)
-  const [activeFileId, setActiveFileId] = useState(initialFiles[0].id)
-  const [activePanel, setActivePanel] = useState<'output' | 'problems'>('output')
-  const activeFile = files.find((file) => file.id === activeFileId) ?? files[0]
+type PendingSave = {
+  workspaceId: string
+  path: string
+  content: string
+  version: number
+}
 
-  function updateActiveFile(update: Partial<CodeFile>) {
-    setFiles((currentFiles) =>
-      currentFiles.map((file) =>
-        file.id === activeFile.id ? { ...file, ...update } : file,
-      ),
+type EntryDraft =
+  | { type: 'new-file' | 'new-folder'; parentPath: string }
+  | { type: 'rename'; entry: WorkspaceEntry }
+
+function languageForPath(filePath: string): string {
+  const extension = filePath.split('.').pop()?.toLowerCase()
+  switch (extension) {
+    case 'js':
+    case 'jsx':
+    case 'mjs':
+      return 'javascript'
+    case 'ts':
+    case 'tsx':
+      return 'typescript'
+    case 'py':
+      return 'python'
+    case 'html':
+    case 'htm':
+      return 'html'
+    case 'css':
+      return 'css'
+    case 'json':
+      return 'json'
+    case 'md':
+      return 'markdown'
+    default:
+      return 'plaintext'
+  }
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : 'Something went wrong.'
+}
+
+function parentPathFor(entryPath: string): string {
+  const separator = entryPath.lastIndexOf('/')
+  return separator === -1 ? '' : entryPath.slice(0, separator)
+}
+
+function getVisibleEntries(
+  entries: WorkspaceEntry[],
+  collapsedPaths: Set<string>,
+): WorkspaceEntry[] {
+  const childrenByParent = new Map<string, WorkspaceEntry[]>()
+  for (const entry of entries) {
+    const parentPath = parentPathFor(entry.path)
+    const children = childrenByParent.get(parentPath) ?? []
+    children.push(entry)
+    childrenByParent.set(parentPath, children)
+  }
+
+  const visible: WorkspaceEntry[] = []
+  const visit = (parentPath: string) => {
+    const children = childrenByParent.get(parentPath) ?? []
+    children.sort((left, right) => {
+      if (left.kind !== right.kind) {
+        return left.kind === 'directory' ? -1 : 1
+      }
+      return left.name.localeCompare(right.name, undefined, { numeric: true })
+    })
+
+    for (const entry of children) {
+      visible.push(entry)
+      if (entry.kind === 'directory' && !collapsedPaths.has(entry.path)) {
+        visit(entry.path)
+      }
+    }
+  }
+  visit('')
+  return visible
+}
+
+function App() {
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([])
+  const [workspaceId, setWorkspaceId] = useState('')
+  const [entries, setEntries] = useState<WorkspaceEntry[]>([])
+  const [activePath, setActivePath] = useState('')
+  const [selectedFolderPath, setSelectedFolderPath] = useState('')
+  const [collapsedFolderPaths, setCollapsedFolderPaths] = useState<Set<string>>(new Set())
+  const [isRootCollapsed, setIsRootCollapsed] = useState(false)
+  const [entryDraft, setEntryDraft] = useState<EntryDraft | null>(null)
+  const [draftName, setDraftName] = useState('')
+  const [activeContent, setActiveContent] = useState('')
+  const [language, setLanguage] = useState('javascript')
+  const [activePanel, setActivePanel] = useState<'output' | 'problems'>('output')
+  const [isLoading, setIsLoading] = useState(true)
+  const [isFileLoading, setIsFileLoading] = useState(false)
+  const [isFileReady, setIsFileReady] = useState(false)
+  const [isConnected, setIsConnected] = useState(false)
+  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved')
+  const [errorMessage, setErrorMessage] = useState('')
+  const pendingSaveRef = useRef<PendingSave | null>(null)
+  const saveTimerRef = useRef<number | null>(null)
+  const saveVersionRef = useRef(0)
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const openSequenceRef = useRef(0)
+  const contentReadyRef = useRef(false)
+  const draftInputRef = useRef<HTMLInputElement>(null)
+
+  const flushPendingSave = useCallback(async () => {
+    const pending = pendingSaveRef.current
+    if (!pending) {
+      return
+    }
+
+    pendingSaveRef.current = null
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = null
+    }
+
+    const saveOperation = saveQueueRef.current.then(() =>
+      saveWorkspaceFile(pending.workspaceId, pending.path, pending.content),
     )
+    saveQueueRef.current = saveOperation.then(
+      () => undefined,
+      () => undefined,
+    )
+    try {
+      await saveOperation
+      if (pending.version === saveVersionRef.current) {
+        setSaveStatus('saved')
+      }
+    } catch (error) {
+      if (pending.version === saveVersionRef.current) {
+        setSaveStatus('error')
+        setErrorMessage(errorText(error))
+      }
+      throw error
+    }
+  }, [])
+
+  const openFile = useCallback(
+    async (targetWorkspaceId: string, filePath: string) => {
+      try {
+        await flushPendingSave()
+      } catch {
+        return
+      }
+      const openSequence = ++openSequenceRef.current
+      contentReadyRef.current = false
+      setIsFileLoading(true)
+      setIsFileReady(false)
+      setActivePath(filePath)
+      setActiveContent('')
+      setLanguage(languageForPath(filePath))
+      try {
+        const content = await readWorkspaceFile(targetWorkspaceId, filePath)
+        if (openSequence === openSequenceRef.current) {
+          setActiveContent(content)
+          contentReadyRef.current = true
+          setIsFileLoading(false)
+          setIsFileReady(true)
+          setSaveStatus('saved')
+          setErrorMessage('')
+        }
+      } catch (error) {
+        if (openSequence === openSequenceRef.current) {
+          setIsFileLoading(false)
+          setErrorMessage(errorText(error))
+        }
+      }
+    },
+    [flushPendingSave],
+  )
+
+  const reloadEntries = useCallback(
+    async (targetWorkspaceId: string, preferredPath?: string) => {
+      const updatedEntries = await listWorkspaceEntries(targetWorkspaceId)
+      setEntries(updatedEntries)
+      const files = updatedEntries.filter((entry) => entry.kind === 'file')
+      const nextFile =
+        files.find((entry) => entry.path === preferredPath) ??
+        files.find((entry) => entry.path === activePath) ??
+        files[0]
+      if (nextFile) {
+        await openFile(targetWorkspaceId, nextFile.path)
+      } else {
+        contentReadyRef.current = false
+        setActivePath('')
+        setActiveContent('')
+      }
+    },
+    [activePath, openFile],
+  )
+
+  useEffect(() => {
+    let cancelled = false
+    let hasWorkspace = false
+    listWorkspaces()
+      .then((loadedWorkspaces) => {
+        if (cancelled) {
+          return
+        }
+        hasWorkspace = loadedWorkspaces.length > 0
+        setWorkspaces(loadedWorkspaces)
+        setWorkspaceId(loadedWorkspaces[0]?.id ?? '')
+        setIsConnected(true)
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setErrorMessage(errorText(error))
+        }
+      })
+      .finally(() => {
+        if (!cancelled && !hasWorkspace) {
+          setIsLoading(false)
+        }
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!workspaceId) {
+      return
+    }
+
+    let cancelled = false
+    const loadWorkspace = async () => {
+      try {
+        const loadedEntries = await listWorkspaceEntries(workspaceId)
+        if (cancelled) {
+          return
+        }
+        setEntries(loadedEntries)
+        const firstFile = loadedEntries.find((entry) => entry.kind === 'file')
+        if (firstFile) {
+          await openFile(workspaceId, firstFile.path)
+        }
+        if (!cancelled) {
+          setIsConnected(true)
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setErrorMessage(errorText(error))
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoading(false)
+        }
+      }
+    }
+    void loadWorkspace()
+
+    return () => {
+      cancelled = true
+      openSequenceRef.current += 1
+    }
+  }, [openFile, workspaceId])
+
+  useEffect(
+    () => () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current)
+      }
+      void flushPendingSave().catch((error: unknown) => {
+        console.error('Failed to save workspace file before closing:', error)
+      })
+    },
+    [flushPendingSave],
+  )
+
+  const fileEntries = entries.filter((entry) => entry.kind === 'file')
+  const visibleEntries = useMemo(
+    () => (isRootCollapsed ? [] : getVisibleEntries(entries, collapsedFolderPaths)),
+    [collapsedFolderPaths, entries, isRootCollapsed],
+  )
+  const activeFile = fileEntries.find((entry) => entry.path === activePath)
+  const activeLanguageLabel =
+    languages.find((item) => item.value === language)?.label ?? 'Plain Text'
+  const workspaceName =
+    workspaces.find((workspace) => workspace.id === workspaceId)?.name ?? 'Workspace'
+
+  useEffect(() => {
+    if (entryDraft) {
+      draftInputRef.current?.focus()
+    }
+  }, [entryDraft])
+
+  function scheduleSave(content: string) {
+    setActiveContent(content)
+    if (!contentReadyRef.current || !workspaceId || !activePath) {
+      return
+    }
+
+    const version = ++saveVersionRef.current
+    pendingSaveRef.current = { workspaceId, path: activePath, content, version }
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current)
+    }
+    setSaveStatus('saving')
+    setErrorMessage('')
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null
+      void flushPendingSave().catch((error: unknown) => setErrorMessage(errorText(error)))
+    }, 500)
+  }
+
+  async function addWorkspace() {
+    const name = window.prompt('Name the new workspace')
+    if (!name?.trim()) {
+      return
+    }
+
+    try {
+      await flushPendingSave()
+      const workspace = await createWorkspace(name)
+      setWorkspaces((current) => [...current, workspace])
+      setIsLoading(true)
+      contentReadyRef.current = false
+      setEntries([])
+      setActivePath('')
+      setActiveContent('')
+      setWorkspaceId(workspace.id)
+      setErrorMessage('')
+    } catch (error) {
+      setErrorMessage(errorText(error))
+    }
+  }
+
+  function startCreateEntry(kind: 'new-file' | 'new-folder') {
+    if (!workspaceId) {
+      return
+    }
+    if (selectedFolderPath) {
+      setCollapsedFolderPaths((current) => {
+        const next = new Set(current)
+        next.delete(selectedFolderPath)
+        return next
+      })
+    }
+    setIsRootCollapsed(false)
+    setEntryDraft({ type: kind, parentPath: selectedFolderPath })
+    setDraftName('')
+    setErrorMessage('')
+  }
+
+  function startRenameEntry(entry: WorkspaceEntry) {
+    setEntryDraft({ type: 'rename', entry })
+    setDraftName(entry.name)
+    setErrorMessage('')
+  }
+
+  function cancelEntryDraft() {
+    setEntryDraft(null)
+    setDraftName('')
+  }
+
+  async function commitEntryDraft() {
+    if (!workspaceId || !entryDraft || !draftName.trim()) {
+      return
+    }
+
+    const name = draftName.trim()
+    const parentPath =
+      entryDraft.type === 'rename'
+        ? parentPathFor(entryDraft.entry.path)
+        : entryDraft.parentPath
+    const nextPath = parentPath ? `${parentPath}/${name}` : name
+
+    if (entryDraft.type === 'rename' && nextPath === entryDraft.entry.path) {
+      cancelEntryDraft()
+      return
+    }
+
+    try {
+      if (entryDraft.type === 'rename') {
+        const previousPath = entryDraft.entry.path
+        await flushPendingSave()
+        await renameWorkspaceEntry(workspaceId, previousPath, nextPath)
+        const preferredPath =
+          activePath === previousPath
+            ? nextPath
+            : activePath.startsWith(`${previousPath}/`)
+              ? `${nextPath}${activePath.slice(previousPath.length)}`
+              : activePath
+        setCollapsedFolderPaths((current) => {
+          const next = new Set<string>()
+          for (const folderPath of current) {
+            next.add(
+              folderPath === previousPath || folderPath.startsWith(`${previousPath}/`)
+                ? `${nextPath}${folderPath.slice(previousPath.length)}`
+                : folderPath,
+            )
+          }
+          return next
+        })
+        setSelectedFolderPath((current) =>
+          current === previousPath || current.startsWith(`${previousPath}/`)
+            ? `${nextPath}${current.slice(previousPath.length)}`
+            : current,
+        )
+        await reloadEntries(workspaceId, preferredPath)
+      } else {
+        const created = await createWorkspaceEntry(
+          workspaceId,
+          nextPath,
+          entryDraft.type === 'new-file' ? 'file' : 'directory',
+        )
+        await reloadEntries(
+          workspaceId,
+          entryDraft.type === 'new-file' ? created.path : activePath,
+        )
+        if (entryDraft.type === 'new-folder') {
+          setSelectedFolderPath(created.path)
+        }
+      }
+      cancelEntryDraft()
+      setErrorMessage('')
+    } catch (error) {
+      setErrorMessage(errorText(error))
+    }
+  }
+
+  async function removeEntry(entry: WorkspaceEntry) {
+    if (!workspaceId) {
+      return
+    }
+    const message =
+      entry.kind === 'directory'
+        ? `Delete ${entry.path} and everything inside it?`
+        : `Delete ${entry.path}?`
+    if (!window.confirm(message)) {
+      return
+    }
+
+    try {
+      await flushPendingSave()
+      await deleteWorkspaceEntry(workspaceId, entry.path, entry.kind === 'directory')
+      setCollapsedFolderPaths((current) => {
+        const next = new Set(current)
+        for (const folderPath of current) {
+          if (folderPath === entry.path || folderPath.startsWith(`${entry.path}/`)) {
+            next.delete(folderPath)
+          }
+        }
+        return next
+      })
+      setSelectedFolderPath((current) =>
+        current === entry.path || current.startsWith(`${entry.path}/`)
+          ? parentPathFor(entry.path)
+          : current,
+      )
+      await reloadEntries(workspaceId)
+      setErrorMessage('')
+    } catch (error) {
+      setErrorMessage(errorText(error))
+    }
+  }
+
+  async function changeWorkspace(nextWorkspaceId: string) {
+    if (nextWorkspaceId === workspaceId) {
+      return
+    }
+    try {
+      await flushPendingSave()
+      setIsLoading(true)
+      setErrorMessage('')
+      contentReadyRef.current = false
+      setEntries([])
+      setActivePath('')
+      setActiveContent('')
+      setWorkspaceId(nextWorkspaceId)
+    } catch (error) {
+      setErrorMessage(errorText(error))
+    }
   }
 
   return (
@@ -89,17 +516,29 @@ function App() {
         <div className="workspace-name">
           <span className="breadcrumb-muted">Workspace</span>
           <span className="breadcrumb-divider">/</span>
-          <span>My project</span>
-          <span className="local-badge">LOCAL</span>
+          <select
+            aria-label="Select workspace"
+            className="workspace-select"
+            disabled={!workspaces.length}
+            onChange={(event) => void changeWorkspace(event.target.value)}
+            value={workspaceId}
+          >
+            {workspaces.map((workspace) => (
+              <option key={workspace.id} value={workspace.id}>
+                {workspace.name}
+              </option>
+            ))}
+          </select>
+          <span className="local-badge">SERVER</span>
         </div>
 
         <div className="topbar-actions">
           <span className="connection-status">
-            <span className="status-dot" />
-            Single-user
+            <span className={`status-dot${isConnected ? ' connected' : ''}`} />
+            {isConnected ? 'Server storage' : 'Connecting'}
           </span>
-          <button className="share-button" type="button" disabled title="Sharing will be added in a later milestone">
-            Share
+          <button className="share-button" onClick={addWorkspace} type="button">
+            New workspace
           </button>
           <button className="avatar" type="button" aria-label="Your profile">
             Y
@@ -139,51 +578,114 @@ function App() {
           </div>
           <div className="project-heading">
             <span className="chevron">⌄</span>
-            <span>MY PROJECT</span>
+            <span title={workspaceName}>{workspaceName.toUpperCase()}</span>
+            <button
+              aria-label="Create file"
+              className="explorer-action"
+              disabled={!workspaceId}
+              onClick={() => void addEntry('file')}
+              title="Create file"
+              type="button"
+            >
+              +
+            </button>
+            <button
+              aria-label="Create folder"
+              className="explorer-action"
+              disabled={!workspaceId}
+              onClick={() => void addEntry('directory')}
+              title="Create folder"
+              type="button"
+            >
+              ▱
+            </button>
           </div>
           <nav className="file-list" aria-label="Project files">
-            {files.map((file) => (
-              <button
-                className={`file-item${file.id === activeFile.id ? ' active' : ''}`}
-                key={file.id}
-                onClick={() => setActiveFileId(file.id)}
-                type="button"
-              >
-                <span className={`file-icon file-icon-${file.language}`} aria-hidden="true">
-                  {file.language === 'javascript'
-                    ? 'JS'
-                    : file.language === 'css'
-                      ? '#'
-                      : 'M'}
-                </span>
-                <span>{file.name}</span>
-              </button>
-            ))}
+            {entries.map((entry) => {
+              const entryLanguage = languageForPath(entry.path)
+              const depth = entry.path.split('/').length - 1
+              return (
+                <div className="file-row" key={entry.path}>
+                  <button
+                    className={`file-item${entry.path === activePath ? ' active' : ''}`}
+                    disabled={entry.kind === 'directory'}
+                    onClick={() => void openFile(workspaceId, entry.path)}
+                    style={{ paddingLeft: `${27 + depth * 12}px` }}
+                    title={entry.path}
+                    type="button"
+                  >
+                    <span
+                      className={`file-icon file-icon-${entry.kind === 'directory' ? 'folder' : entryLanguage}`}
+                      aria-hidden="true"
+                    >
+                      {entry.kind === 'directory'
+                        ? '▸'
+                        : entryLanguage === 'javascript'
+                          ? 'JS'
+                          : entryLanguage === 'typescript'
+                            ? 'TS'
+                            : entryLanguage === 'css'
+                              ? '#'
+                              : entryLanguage === 'plaintext'
+                                ? '·'
+                                : 'M'}
+                    </span>
+                    <span className="file-name">{entry.name}</span>
+                  </button>
+                  <div className="file-row-actions">
+                    <button
+                      aria-label={`Rename ${entry.path}`}
+                      onClick={() => void renameEntry(entry)}
+                      title="Rename or move"
+                      type="button"
+                    >
+                      ↗
+                    </button>
+                    <button
+                      aria-label={`Delete ${entry.path}`}
+                      onClick={() => void removeEntry(entry)}
+                      title="Delete"
+                      type="button"
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+              )
+            })}
           </nav>
-          <div className="explorer-note">
-            <span className="note-icon" aria-hidden="true">i</span>
-            Changes stay in this browser session for now.
-          </div>
+          {errorMessage ? (
+            <div className="workspace-error" role="alert">
+              {errorMessage}
+            </div>
+          ) : (
+            <div className="explorer-note">
+              <span className="note-icon" aria-hidden="true">i</span>
+              {isLoading ? 'Loading workspace…' : 'Stored on this server. Live collaboration is not enabled yet.'}
+            </div>
+          )}
         </aside>
 
         <section className="editor-workspace" aria-label="Code editor">
           <div className="editor-toolbar">
             <div className="editor-tabs" role="tablist" aria-label="Open files">
-              {files.map((file) => (
+              {fileEntries.map((file) => (
                 <button
-                  aria-selected={file.id === activeFile.id}
-                  className={`editor-tab${file.id === activeFile.id ? ' active' : ''}`}
-                  key={file.id}
-                  onClick={() => setActiveFileId(file.id)}
+                  aria-selected={file.path === activePath}
+                  className={`editor-tab${file.path === activePath ? ' active' : ''}`}
+                  key={file.path}
+                  onClick={() => void openFile(workspaceId, file.path)}
                   role="tab"
                   type="button"
                 >
-                  <span className={`file-icon file-icon-${file.language}`} aria-hidden="true">
-                    {file.language === 'javascript'
+                  <span className={`file-icon file-icon-${languageForPath(file.path)}`} aria-hidden="true">
+                    {languageForPath(file.path) === 'javascript'
                       ? 'JS'
-                      : file.language === 'css'
-                        ? '#'
-                        : 'M'}
+                      : languageForPath(file.path) === 'typescript'
+                        ? 'TS'
+                        : languageForPath(file.path) === 'css'
+                          ? '#'
+                          : 'M'}
                   </span>
                   {file.name}
                 </button>
@@ -196,12 +698,12 @@ function App() {
               <select
                 id="language-select"
                 className="language-select"
-                onChange={(event) => updateActiveFile({ language: event.target.value })}
-                value={activeFile.language}
+                onChange={(event) => setLanguage(event.target.value)}
+                value={language}
               >
-                {languages.map((language) => (
-                  <option key={language.value} value={language.value}>
-                    {language.label}
+                {languages.map((item) => (
+                  <option key={item.value} value={item.value}>
+                    {item.label}
                   </option>
                 ))}
               </select>
@@ -220,29 +722,43 @@ function App() {
           </div>
 
           <div className="editor-breadcrumbs">
-            <span>{activeFile.name}</span>
-            <span className="breadcrumb-divider">›</span>
-            <span>{languages.find((language) => language.value === activeFile.language)?.label}</span>
+            <span>{activeFile?.path ?? 'No file selected'}</span>
+            {activeFile && (
+              <>
+                <span className="breadcrumb-divider">›</span>
+                <span>{activeLanguageLabel}</span>
+              </>
+            )}
           </div>
 
           <div className="monaco-container">
-            <Editor
-              height="100%"
-              language={activeFile.language}
-              onChange={(content) => updateActiveFile({ content: content ?? '' })}
-              options={{
-                automaticLayout: true,
-                fontFamily: "'Cascadia Code', Consolas, monospace",
-                fontSize: 14,
-                minimap: { enabled: false },
-                padding: { top: 18, bottom: 18 },
-                scrollBeyondLastLine: false,
-                tabSize: 2,
-                wordWrap: 'on',
-              }}
-              theme="vs-dark"
-              value={activeFile.content}
-            />
+            {activeFile && isFileReady ? (
+              <Editor
+                height="100%"
+                language={language}
+                onChange={(content) => scheduleSave(content ?? '')}
+                options={{
+                  automaticLayout: true,
+                  fontFamily: "'Cascadia Code', Consolas, monospace",
+                  fontSize: 14,
+                  minimap: { enabled: false },
+                  padding: { top: 18, bottom: 18 },
+                  scrollBeyondLastLine: false,
+                  tabSize: 2,
+                  wordWrap: 'on',
+                }}
+                theme="vs-dark"
+                value={activeContent}
+              />
+            ) : (
+              <div className="empty-editor">
+                {isLoading || isFileLoading
+                  ? 'Loading workspace…'
+                  : activeFile
+                    ? 'Unable to load this file. Select it to retry.'
+                    : 'Create or select a file to start editing.'}
+              </div>
+            )}
           </div>
 
           <section className="bottom-panel" aria-label="Output panel">
@@ -283,14 +799,16 @@ function App() {
             <div className="statusbar-left">
               <span className="status-item">
                 <span className="status-dot" />
-                Local workspace
+                Server workspace
               </span>
-              <span className="status-item">main</span>
+              <span className="status-item">
+                {saveStatus === 'saving' ? 'Saving…' : saveStatus === 'error' ? 'Unsaved' : 'Saved'}
+              </span>
             </div>
             <div className="statusbar-right">
               <span>Ln 1, Col 1</span>
               <span>UTF-8</span>
-              <span>{languages.find((language) => language.value === activeFile.language)?.label}</span>
+              <span>{activeLanguageLabel}</span>
               <span>Spaces: 2</span>
             </div>
           </footer>

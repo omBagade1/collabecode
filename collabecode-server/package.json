@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "nodemon --watch src/server.ts --ext ts --exec tsx src/server.ts",
     "build": "tsc",
+    "test": "tsx --test src/server.test.ts",
     "start": "node dist/server.js"
   },
   "dependencies": {

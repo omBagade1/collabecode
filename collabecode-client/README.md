@@ -9,15 +9,21 @@ npm install
 npm run dev
 ```
 
-The client uses the Supabase project URL and publishable key from `.env.local`:
+The Vite dev server proxies `/api` requests to `http://localhost:3000`. Start the API in a separate terminal:
 
-```dotenv
-VITE_SUPABASE_URL=
-VITE_SUPABASE_PUBLISHABLE_KEY=
+```sh
+cd ../collabecode-server
+npm install
+npm run dev
 ```
 
-The publishable key is intended for browser use. Never put a Supabase secret key or database password in the client environment.
+The current prototype stores workspaces on the API server's disk in `collabecode-server/data/` (or in the directory set by `DATA_DIR`). This data is ignored by Git and persists across server restarts. The unauthenticated prototype API binds to `127.0.0.1`; do not expose it to a network. The hosted Supabase project is not used by this prototype yet.
 
 ## Server
 
-The Express API is in `../collabecode-server`.
+The Express API is in `../collabecode-server`. Run its build and tests with:
+
+```sh
+npm run build
+npm test
+```
