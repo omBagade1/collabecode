@@ -245,7 +245,23 @@
   padding: 0 13px 8px;
 }
 
-.project-heading > span:nth-child(2) {
+.project-toggle {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  display: flex;
+  flex: 1;
+  font: inherit;
+  gap: 7px;
+  letter-spacing: inherit;
+  min-width: 0;
+  padding: 0;
+  text-align: left;
+}
+
+.project-toggle > span:last-child {
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -254,7 +270,13 @@
 
 .chevron {
   color: #8e929e;
+  display: inline-block;
   font-size: 14px;
+  transition: transform 120ms ease;
+}
+
+.chevron.collapsed {
+  transform: rotate(-90deg);
 }
 
 .explorer-action {
@@ -309,9 +331,27 @@
 }
 
 .file-item:hover,
-.file-item.active {
+.file-item.active,
+.file-item.selected-folder {
   background: #242730;
   color: #f0f1f5;
+}
+
+.file-draft-row {
+  gap: 9px;
+  padding-right: 8px;
+}
+
+.file-draft-input {
+  background: #111318;
+  border: 1px solid #9b79ff;
+  border-radius: 3px;
+  color: #f0f1f5;
+  flex: 1;
+  font: inherit;
+  min-width: 0;
+  outline: none;
+  padding: 2px 6px;
 }
 
 .file-item:disabled {
@@ -507,6 +547,7 @@
 .run-button:focus-visible,
 .share-button:focus-visible,
 .avatar:focus-visible,
+.project-toggle:focus-visible,
 .file-item:focus-visible,
 .editor-tab:focus-visible,
 .panel-tab:focus-visible {

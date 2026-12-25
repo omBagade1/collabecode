@@ -348,6 +348,10 @@ function App() {
       setEntries([])
       setActivePath('')
       setActiveContent('')
+      setSelectedFolderPath('')
+      setCollapsedFolderPaths(new Set())
+      setIsRootCollapsed(false)
+      cancelEntryDraft()
       setWorkspaceId(workspace.id)
       setErrorMessage('')
     } catch (error) {
@@ -497,10 +501,78 @@ function App() {
       setEntries([])
       setActivePath('')
       setActiveContent('')
+      setSelectedFolderPath('')
+      setCollapsedFolderPaths(new Set())
+      setIsRootCollapsed(false)
+      cancelEntryDraft()
       setWorkspaceId(nextWorkspaceId)
     } catch (error) {
       setErrorMessage(errorText(error))
     }
+  }
+
+  function toggleFolder(folderPath: string) {
+    setSelectedFolderPath(folderPath)
+    setCollapsedFolderPaths((current) => {
+      const next = new Set(current)
+      if (next.has(folderPath)) {
+        next.delete(folderPath)
+      } else {
+        next.add(folderPath)
+      }
+      return next
+    })
+  }
+
+  function renderEntryDraft(depth: number, kind: 'file' | 'directory') {
+    const label =
+      entryDraft?.type === 'rename'
+        ? `Rename ${entryDraft.entry.path}`
+        : kind === 'directory'
+          ? 'New folder name'
+          : 'New file name'
+    const iconLanguage = kind === 'directory' ? 'folder' : languageForPath(draftName)
+
+    return (
+      <form
+        className="file-row file-draft-row"
+        onSubmit={(event) => {
+          event.preventDefault()
+          void commitEntryDraft()
+        }}
+        style={{ paddingLeft: `${27 + depth * 12}px` }}
+      >
+        <span className={`file-icon file-icon-${iconLanguage}`} aria-hidden="true">
+          {kind === 'directory'
+            ? '▸'
+            : iconLanguage === 'javascript'
+              ? 'JS'
+              : iconLanguage === 'typescript'
+                ? 'TS'
+                : iconLanguage === 'css'
+                  ? '#'
+                  : iconLanguage === 'plaintext'
+                    ? '·'
+                    : 'M'}
+        </span>
+        <input
+          aria-label={label}
+          className="file-draft-input"
+          onBlur={() => cancelEntryDraft()}
+          onChange={(event) => setDraftName(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              cancelEntryDraft()
+            }
+          }}
+          placeholder={kind === 'directory' ? 'folder-name' : 'file.js'}
+          ref={draftInputRef}
+          type="text"
+          value={draftName}
+        />
+      </form>
+    )
   }
 
   return (
@@ -577,14 +649,27 @@ function App() {
             </button>
           </div>
           <div className="project-heading">
-            <span className="chevron">⌄</span>
-            <span title={workspaceName}>{workspaceName.toUpperCase()}</span>
+            <button
+              aria-expanded={!isRootCollapsed}
+              className="project-toggle"
+              onClick={() => {
+                setSelectedFolderPath('')
+                setIsRootCollapsed((current) => !current)
+              }}
+              title={workspaceName}
+              type="button"
+            >
+              <span className={`chevron${isRootCollapsed ? ' collapsed' : ''}`} aria-hidden="true">
+                ⌄
+              </span>
+              <span>{workspaceName.toUpperCase()}</span>
+            </button>
             <button
               aria-label="Create file"
               className="explorer-action"
               disabled={!workspaceId}
-              onClick={() => void addEntry('file')}
-              title="Create file"
+              onClick={() => startCreateEntry('new-file')}
+              title={selectedFolderPath ? `Create file in ${selectedFolderPath}` : 'Create file'}
               type="button"
             >
               +
@@ -593,64 +678,114 @@ function App() {
               aria-label="Create folder"
               className="explorer-action"
               disabled={!workspaceId}
-              onClick={() => void addEntry('directory')}
-              title="Create folder"
+              onClick={() => startCreateEntry('new-folder')}
+              title={
+                selectedFolderPath ? `Create folder in ${selectedFolderPath}` : 'Create folder'
+              }
               type="button"
             >
               ▱
             </button>
           </div>
-          <nav className="file-list" aria-label="Project files">
-            {entries.map((entry) => {
+          <nav
+            className="file-list"
+            aria-label="Project files"
+            onClick={(event) => {
+              if (event.target === event.currentTarget) {
+                setSelectedFolderPath('')
+              }
+            }}
+          >
+            {!isRootCollapsed &&
+              entryDraft &&
+              entryDraft.type !== 'rename' &&
+              entryDraft.parentPath === '' &&
+              renderEntryDraft(0, entryDraft.type === 'new-folder' ? 'directory' : 'file')}
+            {visibleEntries.map((entry) => {
+              const isDirectory = entry.kind === 'directory'
+              const isCollapsed = isDirectory && collapsedFolderPaths.has(entry.path)
+              const isRenaming =
+                entryDraft?.type === 'rename' && entryDraft.entry.path === entry.path
+              const hasChildDraft =
+                isDirectory &&
+                entryDraft !== null &&
+                entryDraft.type !== 'rename' &&
+                entryDraft.parentPath === entry.path
               const entryLanguage = languageForPath(entry.path)
               const depth = entry.path.split('/').length - 1
               return (
-                <div className="file-row" key={entry.path}>
-                  <button
-                    className={`file-item${entry.path === activePath ? ' active' : ''}`}
-                    disabled={entry.kind === 'directory'}
-                    onClick={() => void openFile(workspaceId, entry.path)}
-                    style={{ paddingLeft: `${27 + depth * 12}px` }}
-                    title={entry.path}
-                    type="button"
-                  >
-                    <span
-                      className={`file-icon file-icon-${entry.kind === 'directory' ? 'folder' : entryLanguage}`}
-                      aria-hidden="true"
-                    >
-                      {entry.kind === 'directory'
-                        ? '▸'
-                        : entryLanguage === 'javascript'
-                          ? 'JS'
-                          : entryLanguage === 'typescript'
-                            ? 'TS'
-                            : entryLanguage === 'css'
-                              ? '#'
-                              : entryLanguage === 'plaintext'
-                                ? '·'
-                                : 'M'}
-                    </span>
-                    <span className="file-name">{entry.name}</span>
-                  </button>
-                  <div className="file-row-actions">
-                    <button
-                      aria-label={`Rename ${entry.path}`}
-                      onClick={() => void renameEntry(entry)}
-                      title="Rename or move"
-                      type="button"
-                    >
-                      ↗
-                    </button>
-                    <button
-                      aria-label={`Delete ${entry.path}`}
-                      onClick={() => void removeEntry(entry)}
-                      title="Delete"
-                      type="button"
-                    >
-                      ×
-                    </button>
-                  </div>
-                </div>
+                <Fragment key={entry.path}>
+                  {isRenaming ? (
+                    renderEntryDraft(depth, entry.kind)
+                  ) : (
+                    <div className="file-row">
+                      <button
+                        aria-expanded={isDirectory ? !isCollapsed : undefined}
+                        className={`file-item${
+                          entry.path === activePath
+                            ? ' active'
+                            : isDirectory && entry.path === selectedFolderPath
+                              ? ' selected-folder'
+                              : ''
+                        }`}
+                        onClick={() => {
+                          if (isDirectory) {
+                            toggleFolder(entry.path)
+                          } else {
+                            setSelectedFolderPath(parentPathFor(entry.path))
+                            void openFile(workspaceId, entry.path)
+                          }
+                        }}
+                        style={{ paddingLeft: `${27 + depth * 12}px` }}
+                        title={entry.path}
+                        type="button"
+                      >
+                        <span
+                          className={`file-icon file-icon-${isDirectory ? 'folder' : entryLanguage}`}
+                          aria-hidden="true"
+                        >
+                          {isDirectory
+                            ? isCollapsed
+                              ? '▸'
+                              : '▾'
+                            : entryLanguage === 'javascript'
+                              ? 'JS'
+                              : entryLanguage === 'typescript'
+                                ? 'TS'
+                                : entryLanguage === 'css'
+                                  ? '#'
+                                  : entryLanguage === 'plaintext'
+                                    ? '·'
+                                    : 'M'}
+                        </span>
+                        <span className="file-name">{entry.name}</span>
+                      </button>
+                      <div className="file-row-actions">
+                        <button
+                          aria-label={`Rename ${entry.path}`}
+                          onClick={() => startRenameEntry(entry)}
+                          title="Rename or move"
+                          type="button"
+                        >
+                          ↗
+                        </button>
+                        <button
+                          aria-label={`Delete ${entry.path}`}
+                          onClick={() => void removeEntry(entry)}
+                          title="Delete"
+                          type="button"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  {hasChildDraft &&
+                    renderEntryDraft(
+                      depth + 1,
+                      entryDraft.type === 'new-folder' ? 'directory' : 'file',
+                    )}
+                </Fragment>
               )
             })}
           </nav>
