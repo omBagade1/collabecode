@@ -1,0 +1,101 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: sans-serif;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
+.error {
+  background: #fdecea;
+  color: #b00020;
+  padding: 8px 12px;
+}
+
+.workspace-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border-bottom: 1px solid #ccc;
+}
+
+.workspace-list {
+  display: flex;
+  gap: 8px;
+}
+
+.workspace {
+  cursor: pointer;
+  padding: 4px 8px;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+}
+
+.workspace.active {
+  background: #eee;
+}
+
+.app-main {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+.file-explorer {
+  width: 240px;
+  border-right: 1px solid #ccc;
+  padding: 8px;
+  overflow: auto;
+}
+
+.file-explorer-actions {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.editor-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.editor-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-bottom: 1px solid #ccc;
+}
+
+.editor-empty {
+  padding: 16px;
+  color: #666;
+}
+
+.terminal-panel {
+  height: 200px;
+  border-top: 1px solid #ccc;
+  display: flex;
+  flex-direction: column;
+}
+
+.terminal-container {
+  flex: 1;
+  min-height: 0;
+}
+
+.terminal-actions {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+}
