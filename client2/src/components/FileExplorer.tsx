@@ -14,16 +14,16 @@ interface FileExplorerProps {
 interface TreeRowProps {
   node: TreeNode;
   depth: number;
-  selected: boolean;
+  selectedPath: string | null;
   onSelect: (path: string) => void;
   onOpenFile: (path: string) => void;
 }
 
-function TreeRow({ node, depth, selected, onSelect, onOpenFile }: TreeRowProps) {
+function TreeRow({ node, depth, selectedPath, onSelect, onOpenFile }: TreeRowProps) {
   return (
     <div>
       <div
-        className={selected ? 'tree-row selected' : 'tree-row'}
+        className={node.path === selectedPath ? 'tree-row selected' : 'tree-row'}
         style={{ paddingLeft: `${depth * 12}px` }}
         onClick={() => {
           onSelect(node.path);
@@ -32,6 +32,9 @@ function TreeRow({ node, depth, selected, onSelect, onOpenFile }: TreeRowProps) 
           }
         }}
       >
+        <span className={`tree-icon ${node.type}`} aria-hidden="true">
+          {node.type === 'folder' ? '▾' : '·'}
+        </span>
         {node.name}
       </div>
       {node.children?.map((child) => (
@@ -39,7 +42,7 @@ function TreeRow({ node, depth, selected, onSelect, onOpenFile }: TreeRowProps) 
           key={child.path}
           node={child}
           depth={depth + 1}
-          selected={selected}
+          selectedPath={selectedPath}
           onSelect={onSelect}
           onOpenFile={onOpenFile}
         />
@@ -51,13 +54,19 @@ function TreeRow({ node, depth, selected, onSelect, onOpenFile }: TreeRowProps) 
 export default function FileExplorer(props: FileExplorerProps) {
   return (
     <div className="file-explorer">
+      <div className="explorer-title">EXPLORER</div>
+      <div className="file-explorer-heading">WORKSPACE FILES</div>
       <div className="file-explorer-actions">
-        <button onClick={props.onNewFile}>New File</button>
-        <button onClick={props.onNewFolder}>New Folder</button>
-        <button onClick={props.onRename} disabled={!props.selectedPath}>
+        <button onClick={props.onNewFile} title="New File">
+          + File
+        </button>
+        <button onClick={props.onNewFolder} title="New Folder">
+          + Folder
+        </button>
+        <button onClick={props.onRename} disabled={!props.selectedPath} title="Rename">
           Rename
         </button>
-        <button onClick={props.onDelete} disabled={!props.selectedPath}>
+        <button onClick={props.onDelete} disabled={!props.selectedPath} title="Delete">
           Delete
         </button>
       </div>
@@ -67,7 +76,7 @@ export default function FileExplorer(props: FileExplorerProps) {
             key={node.path}
             node={node}
             depth={0}
-            selected={node.path === props.selectedPath}
+            selectedPath={props.selectedPath}
             onSelect={props.onSelect}
             onOpenFile={props.onOpenFile}
           />

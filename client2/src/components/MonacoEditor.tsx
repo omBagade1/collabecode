@@ -12,6 +12,15 @@ export default function MonacoEditor({ path, value, onChange }: MonacoEditorProp
     <Editor
       value={value}
       language={languageForPath(path)}
+      theme="vs-dark"
+      options={{
+        automaticLayout: true,
+        fontFamily: "'Cascadia Code', Consolas, monospace",
+        fontSize: 14,
+        minimap: { enabled: false },
+        padding: { top: 12 },
+        scrollBeyondLastLine: false,
+      }}
       onChange={(v) => onChange(v ?? '')}
     />
   );
