@@ -2,6 +2,8 @@ const pty = require('node-pty');
 const { getWorkspacePath } = require('./workspace');
 
 const terminals = new Map();
+const terminalWorkspaces = new Map();
+const terminalExitWaiters = new Map();
 
 function getDefaultShell() {
   if (process.platform === 'win32') {
@@ -19,8 +21,8 @@ function clampDim(value, fallback) {
 }
 
 function createTerminal(id, workspaceId, options = {}, onData, onExit) {
-  if (terminals.has(id)) {
-    killTerminal(id);
+  if (terminalExitWaiters.has(id)) {
+    throw new Error('Terminal is already running or stopping');
   }
 
   const cwd = getWorkspacePath(workspaceId);
@@ -35,8 +37,14 @@ function createTerminal(id, workspaceId, options = {}, onData, onExit) {
     cwd,
     env: process.env,
   });
+  let resolveExit;
+  const exitPromise = new Promise((resolve) => {
+    resolveExit = resolve;
+  });
 
   terminals.set(id, proc);
+  terminalWorkspaces.set(id, { workspaceId, proc });
+  terminalExitWaiters.set(id, { promise: exitPromise, resolve: resolveExit, proc });
 
   proc.onData((data) => {
     if (onData) {
@@ -47,6 +55,14 @@ function createTerminal(id, workspaceId, options = {}, onData, onExit) {
   proc.onExit(({ exitCode }) => {
     if (terminals.get(id) === proc) {
       terminals.delete(id);
+    }
+    if (terminalWorkspaces.get(id)?.proc === proc) {
+      terminalWorkspaces.delete(id);
+    }
+    const waiter = terminalExitWaiters.get(id);
+    if (waiter?.proc === proc) {
+      terminalExitWaiters.delete(id);
+      waiter.resolve();
     }
     if (onExit) {
       onExit(exitCode);
@@ -87,9 +103,30 @@ function killTerminal(id) {
   try {
     proc.kill();
   } catch {
-    // Ignore errors when the process has already exited.
+    const waiter = terminalExitWaiters.get(id);
+    if (waiter?.proc === proc) {
+      terminalExitWaiters.delete(id);
+      if (terminalWorkspaces.get(id)?.proc === proc) {
+        terminalWorkspaces.delete(id);
+      }
+      waiter.resolve();
+    }
   }
   return true;
+}
+
+async function killWorkspaceTerminals(workspaceId) {
+  const ids = Array.from(terminalWorkspaces)
+    .filter(([, record]) => record.workspaceId === workspaceId)
+    .map(([id]) => id);
+  const exits = ids
+    .map((id) => terminalExitWaiters.get(id)?.promise)
+    .filter(Boolean);
+
+  for (const id of ids) {
+    killTerminal(id);
+  }
+  await Promise.all(exits);
 }
 
 function killAllTerminals() {
@@ -103,5 +140,6 @@ module.exports = {
   writeTerminal,
   resizeTerminal,
   killTerminal,
+  killWorkspaceTerminals,
   killAllTerminals,
 };

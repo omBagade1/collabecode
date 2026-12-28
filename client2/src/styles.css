@@ -82,8 +82,9 @@ input:focus {
 
 .workspace-bar {
   display: flex;
-  height: 44px;
-  flex: 0 0 44px;
+  min-height: 44px;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   border-bottom: 1px solid #111111;
@@ -144,8 +145,37 @@ input:focus {
 .workspace-actions {
   display: flex;
   flex: 0 0 auto;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+}
+
+.workspace-actions input {
+  width: 170px;
+}
+
+.room-presence {
+  display: flex;
+  max-width: 260px;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+}
+
+.room-presence .display-name-input {
+  width: 110px;
+  flex: 0 0 auto;
+}
+
+.room-participant {
+  flex: 0 0 auto;
+  border: 1px solid #3c3c3c;
+  border-radius: 10px;
+  color: #b6d7a8;
+  padding: 2px 7px;
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 .workspace-actions input {
@@ -444,6 +474,14 @@ input:focus {
 
   .workspace-actions input {
     width: 100px;
+  }
+
+  .room-presence {
+    max-width: 120px;
+  }
+
+  .room-presence .display-name-input {
+    width: 90px;
   }
 
   .workspace-actions .primary-button {

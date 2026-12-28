@@ -5,7 +5,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test"
   },
   "keywords": [],
   "author": "",
@@ -15,6 +15,7 @@
     "chokidar": "^6.0.1",
     "express": "^5.3.0",
     "node-pty": "^1.1.0",
-    "ws": "^8.23.4"
+    "ws": "^8.23.4",
+    "yjs": "^13.6.33"
   }
 }

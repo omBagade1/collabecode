@@ -1,22 +1,34 @@
 import { useState } from 'react';
-import type { WorkspaceInfo } from '../types';
+import type { RoomParticipant, WorkspaceInfo } from '../types';
 
 interface WorkspaceBarProps {
   workspaces: WorkspaceInfo[];
   activeId: string | null;
-  onCreate: (id?: string) => void;
+  displayName: string;
+  participants: RoomParticipant[];
+  inviteCopied: boolean;
+  onDisplayNameChange: (name: string) => void;
+  onCreate: () => void;
+  onJoin: (id: string) => void;
   onDelete: (id: string) => void;
   onSelect: (id: string) => void;
+  onCopyInvite: () => void;
 }
 
 export default function WorkspaceBar({
   workspaces,
   activeId,
+  displayName,
+  participants,
+  inviteCopied,
+  onDisplayNameChange,
   onCreate,
+  onJoin,
   onDelete,
   onSelect,
+  onCopyInvite,
 }: WorkspaceBarProps) {
-  const [idInput, setIdInput] = useState('');
+  const [roomInput, setRoomInput] = useState('');
 
   return (
     <div className="workspace-bar">
@@ -37,21 +49,54 @@ export default function WorkspaceBar({
           </button>
         ))}
       </div>
+      <div className="room-presence" aria-label="Room participants">
+        <input
+          aria-label="Your display name"
+          className="display-name-input"
+          maxLength={32}
+          onChange={(event) => onDisplayNameChange(event.target.value)}
+          placeholder="Your name"
+          value={displayName}
+        />
+        {activeId &&
+          participants.map((participant) => (
+            <span className="room-participant" key={participant.id}>
+              {participant.name}
+            </span>
+          ))}
+      </div>
       <div className="workspace-actions">
         <input
-          value={idInput}
-          onChange={(e) => setIdInput(e.target.value)}
-          placeholder="Workspace ID"
-          aria-label="Workspace ID"
+          value={roomInput}
+          onChange={(e) => setRoomInput(e.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && roomInput.trim()) {
+              onJoin(roomInput.trim());
+              setRoomInput('');
+            }
+          }}
+          placeholder="Room ID or invite code"
+          aria-label="Room ID or invite code"
         />
         <button
           className="primary-button"
-          onClick={() => {
-            onCreate(idInput.trim() || undefined);
-            setIdInput('');
-          }}
+          onClick={onCreate}
         >
-          New Workspace
+          New Room
+        </button>
+        <button
+          onClick={() => {
+            if (roomInput.trim()) {
+              onJoin(roomInput.trim());
+              setRoomInput('');
+            }
+          }}
+          disabled={!roomInput.trim()}
+        >
+          Join
+        </button>
+        <button onClick={onCopyInvite} disabled={!activeId}>
+          {inviteCopied ? 'Copied!' : 'Copy Invite'}
         </button>
         <button
           onClick={() => {

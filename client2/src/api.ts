@@ -1,4 +1,4 @@
-import type { TreeNode, WorkspaceInfo } from './types';
+import type { TreeNode } from './types';
 
 async function request<T>(input: string, init?: RequestInit): Promise<T> {
   const res = await fetch(input, init);
@@ -24,19 +24,18 @@ const filesBase = (workspaceId: string) =>
   `/api/workspaces/${encodeURIComponent(workspaceId)}/files`;
 
 export const api = {
-  listWorkspaces(): Promise<{ workspaces: WorkspaceInfo[] }> {
-    return request<{ workspaces: WorkspaceInfo[] }>('/api/workspaces');
-  },
-
-  createWorkspace(id?: string): Promise<{ id: string }> {
-    const init: RequestInit = {
+  createWorkspace(): Promise<{ id: string }> {
+    return request<{ id: string }>('/api/workspaces', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-    };
-    if (id !== undefined) {
-      init.body = JSON.stringify({ id });
-    }
-    return request<{ id: string }>('/api/workspaces', init);
+      body: JSON.stringify({}),
+    });
+  },
+
+  getWorkspace(id: string): Promise<{ id: string }> {
+    return request<{ id: string }>(
+      `/api/workspaces/${encodeURIComponent(id)}`
+    );
   },
 
   deleteWorkspace(id: string): Promise<void> {

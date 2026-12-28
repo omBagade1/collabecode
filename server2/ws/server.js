@@ -1,6 +1,8 @@
 const crypto = require('crypto');
 const { WebSocketServer, WebSocket } = require('ws');
+const Y = require('yjs');
 const { getWorkspacePath, workspaceExists } = require('../utils/workspace');
+const { readFile, writeFile } = require('../utils/fileSystem');
 const { startWatcher, stopWatcher } = require('../utils/watcher');
 const {
   createTerminal,
@@ -10,7 +12,10 @@ const {
 } = require('../utils/terminal');
 
 const HEARTBEAT_MS = 30000;
+const COLLAB_SAVE_DELAY_MS = 250;
 const rooms = new Map();
+const participants = new Map();
+const collaborativeDocs = new Map();
 let wssInstance = null;
 
 function send(ws, payload) {
@@ -33,7 +38,188 @@ function broadcast(workspaceId, payload) {
   }
 }
 
-function handleMessage(ws, connectionId, workspaceId, raw) {
+function broadcastPresence(workspaceId) {
+  const roomParticipants = participants.get(workspaceId);
+  broadcast(workspaceId, {
+    type: 'presence:update',
+    participants: roomParticipants
+      ? Array.from(roomParticipants, ([id, name]) => ({ id, name }))
+      : [],
+  });
+}
+
+function getCollabKey(workspaceId, filePath) {
+  return `${workspaceId}\0${filePath}`;
+}
+
+function broadcastCollab(state, payload, except) {
+  for (const client of state.clients) {
+    if (client !== except) {
+      send(client, payload);
+    }
+  }
+}
+
+async function getCollaborativeDoc(workspaceId, filePath) {
+  const key = getCollabKey(workspaceId, filePath);
+  let state = collaborativeDocs.get(key);
+  if (!state) {
+    const doc = new Y.Doc();
+    state = {
+      key,
+      workspaceId,
+      filePath,
+      doc,
+      clients: new Set(),
+      saveTimer: null,
+      saveChain: Promise.resolve(),
+      version: 0,
+      savedVersion: 0,
+      savedContent: '',
+    };
+    state.ready = readFile(workspaceId, filePath).then((file) => {
+      state.savedContent = file.content;
+      if (file.content) {
+        doc.getText('content').insert(0, file.content);
+      }
+      return state;
+    }).catch((err) => {
+      collaborativeDocs.delete(key);
+      doc.destroy();
+      throw err;
+    });
+    collaborativeDocs.set(key, state);
+  }
+  await state.ready;
+  return state;
+}
+
+function persistCollaborativeDoc(state) {
+  const content = state.doc.getText('content').toString();
+  const version = state.version;
+  state.saveChain = state.saveChain.then(async () => {
+    await writeFile(state.workspaceId, state.filePath, content);
+    state.savedContent = content;
+    state.savedVersion = version;
+    broadcastCollab(state, {
+      type: 'collab:saved',
+      path: state.filePath,
+      content,
+      version,
+    });
+  }).catch((err) => {
+    const message = `Failed to save ${state.filePath}: ${err.message}`;
+    broadcastCollab(state, { type: 'collab:error', error: message });
+    console.error(message, err);
+  });
+  return state.saveChain;
+}
+
+function scheduleCollaborativeSave(state) {
+  if (state.saveTimer) {
+    clearTimeout(state.saveTimer);
+  }
+  state.saveTimer = setTimeout(() => {
+    state.saveTimer = null;
+    void persistCollaborativeDoc(state);
+  }, COLLAB_SAVE_DELAY_MS);
+}
+
+async function syncExternalFile(workspaceId, event) {
+  if (event.event !== 'change' || event.entryType !== 'file') {
+    return;
+  }
+  const state = collaborativeDocs.get(getCollabKey(workspaceId, event.path));
+  if (!state) {
+    return;
+  }
+
+  try {
+    const file = await readFile(workspaceId, event.path);
+    if (file.content === state.savedContent) {
+      return;
+    }
+    const text = state.doc.getText('content');
+    if (file.content !== text.toString()) {
+      state.doc.transact(() => {
+        if (text.length > 0) {
+          text.delete(0, text.length);
+        }
+        if (file.content) {
+          text.insert(0, file.content);
+        }
+      });
+      state.version += 1;
+      broadcastCollab(state, {
+        type: 'collab:state',
+        path: state.filePath,
+        update: Buffer.from(Y.encodeStateAsUpdate(state.doc)).toString('base64'),
+      });
+    }
+    state.savedContent = file.content;
+    state.savedVersion = state.version;
+    broadcastCollab(state, {
+      type: 'collab:saved',
+      path: state.filePath,
+      content: file.content,
+      version: state.version,
+    });
+  } catch (err) {
+    broadcastCollab(state, {
+      type: 'collab:error',
+      error: `Failed to reload ${event.path}: ${err.message}`,
+    });
+    console.error(`Failed to reload collaborative file "${event.path}":`, err);
+  }
+}
+
+function startWorkspaceWatcher(workspaceId) {
+  if (!rooms.has(workspaceId)) {
+    return;
+  }
+  startWatcher(workspaceId, (events) => {
+    for (const event of events) {
+      void syncExternalFile(workspaceId, event);
+    }
+    broadcast(workspaceId, { type: 'fs:events', events });
+  });
+}
+
+function closeWorkspace(workspaceId) {
+  const clients = rooms.get(workspaceId);
+  if (!clients) {
+    return;
+  }
+  for (const client of clients) {
+    client.close(1001, 'Workspace deleted');
+  }
+}
+
+async function releaseCollaborativeDoc(state, ws) {
+  state.clients.delete(ws);
+  ws.collabDocuments.delete(state.key);
+  if (state.clients.size > 0) {
+    return;
+  }
+  if (state.saveTimer) {
+    clearTimeout(state.saveTimer);
+    state.saveTimer = null;
+  }
+  if (state.version > state.savedVersion) {
+    await persistCollaborativeDoc(state);
+  }
+  await state.saveChain;
+  if (
+    state.clients.size === 0 &&
+    state.savedVersion === state.version &&
+    collaborativeDocs.get(state.key) === state
+  ) {
+    collaborativeDocs.delete(state.key);
+    state.doc.destroy();
+  }
+}
+
+async function handleMessage(ws, connectionId, workspaceId, raw) {
   let msg;
   try {
     msg = JSON.parse(raw.toString());
@@ -48,6 +234,103 @@ function handleMessage(ws, connectionId, workspaceId, raw) {
   }
 
   switch (msg.type) {
+    case 'presence:join': {
+      if (
+        typeof msg.name !== 'string' ||
+        !msg.name.trim() ||
+        msg.name.trim().length > 32
+      ) {
+        send(ws, { type: 'error', error: 'Display name must be 1-32 characters' });
+        return;
+      }
+      let roomParticipants = participants.get(workspaceId);
+      if (!roomParticipants) {
+        roomParticipants = new Map();
+        participants.set(workspaceId, roomParticipants);
+      }
+      roomParticipants.set(connectionId, msg.name.trim());
+      broadcastPresence(workspaceId);
+      break;
+    }
+
+    case 'collab:join': {
+      if (typeof msg.path !== 'string' || !msg.path.trim()) {
+        send(ws, { type: 'collab:error', error: 'File path is required' });
+        return;
+      }
+      const state = await getCollaborativeDoc(workspaceId, msg.path);
+      if (ws.readyState !== WebSocket.OPEN) {
+        return;
+      }
+      state.clients.add(ws);
+      ws.collabDocuments.add(state.key);
+      send(ws, {
+        type: 'collab:state',
+        path: state.filePath,
+        update: Buffer.from(Y.encodeStateAsUpdate(state.doc)).toString('base64'),
+      });
+      break;
+    }
+
+    case 'collab:leave': {
+      if (typeof msg.path !== 'string') {
+        return;
+      }
+      const state = collaborativeDocs.get(getCollabKey(workspaceId, msg.path));
+      if (state) {
+        await releaseCollaborativeDoc(state, ws);
+      }
+      break;
+    }
+
+    case 'collab:update': {
+      if (
+        typeof msg.path !== 'string' ||
+        typeof msg.update !== 'string' ||
+        msg.update.length > 2_800_000
+      ) {
+        send(ws, { type: 'collab:error', error: 'Invalid collaborative update' });
+        return;
+      }
+      const state = collaborativeDocs.get(getCollabKey(workspaceId, msg.path));
+      if (!state || !ws.collabDocuments.has(state.key)) {
+        send(ws, { type: 'collab:error', error: 'Join the file before editing' });
+        return;
+      }
+      try {
+        const update = Buffer.from(msg.update, 'base64');
+        Y.applyUpdate(state.doc, update, ws);
+        state.version += 1;
+        broadcastCollab(
+          state,
+          { type: 'collab:update', path: state.filePath, update: msg.update },
+          ws
+        );
+        scheduleCollaborativeSave(state);
+      } catch (err) {
+        send(ws, { type: 'collab:error', error: 'Invalid collaborative update' });
+      }
+      break;
+    }
+
+    case 'collab:save': {
+      if (typeof msg.path !== 'string') {
+        send(ws, { type: 'collab:error', error: 'File path is required' });
+        return;
+      }
+      const state = collaborativeDocs.get(getCollabKey(workspaceId, msg.path));
+      if (!state || !ws.collabDocuments.has(state.key)) {
+        send(ws, { type: 'collab:error', error: 'Join the file before saving' });
+        return;
+      }
+      if (state.saveTimer) {
+        clearTimeout(state.saveTimer);
+        state.saveTimer = null;
+      }
+      await persistCollaborativeDoc(state);
+      break;
+    }
+
     case 'terminal:start':
       try {
         createTerminal(
@@ -88,7 +371,7 @@ function handleMessage(ws, connectionId, workspaceId, raw) {
 }
 
 function setupWebSocket(server) {
-  const wss = new WebSocketServer({ server });
+  const wss = new WebSocketServer({ server, path: '/ws' });
   wssInstance = wss;
 
   const heartbeat = setInterval(() => {
@@ -109,6 +392,7 @@ function setupWebSocket(server) {
   wss.on('connection', async (ws, req) => {
     const connectionId = crypto.randomUUID();
     ws.isAlive = true;
+    ws.collabDocuments = new Set();
     ws.on('pong', () => {
       ws.isAlive = true;
     });
@@ -143,19 +427,34 @@ function setupWebSocket(server) {
     clients.add(ws);
 
     if (clients.size === 1) {
-      startWatcher(workspaceId, (events) => {
-        broadcast(workspaceId, { type: 'fs:events', events });
-      });
+      startWorkspaceWatcher(workspaceId);
     }
 
     send(ws, { type: 'connected', workspaceId });
-
-    ws.on('message', (raw) => {
-      handleMessage(ws, connectionId, workspaceId, raw);
+    const roomParticipants = participants.get(workspaceId);
+    send(ws, {
+      type: 'presence:update',
+      participants: roomParticipants
+        ? Array.from(roomParticipants, ([id, name]) => ({ id, name }))
+        : [],
     });
 
-    ws.on('close', () => {
+    ws.on('message', (raw) => {
+      void handleMessage(ws, connectionId, workspaceId, raw).catch((err) => {
+        console.error(`WebSocket message failed in workspace "${workspaceId}":`, err);
+        send(ws, { type: 'error', error: 'Failed to process WebSocket message' });
+      });
+    });
+
+    ws.on('close', async () => {
       killTerminal(connectionId);
+      for (const key of ws.collabDocuments) {
+        const state = collaborativeDocs.get(key);
+        if (state) {
+          await releaseCollaborativeDoc(state, ws);
+        }
+      }
+      ws.collabDocuments.clear();
 
       const room = rooms.get(workspaceId);
       if (!room) {
@@ -163,8 +462,13 @@ function setupWebSocket(server) {
       }
 
       room.delete(ws);
+      const roomParticipants = participants.get(workspaceId);
+      if (roomParticipants && roomParticipants.delete(connectionId)) {
+        broadcastPresence(workspaceId);
+      }
       if (room.size === 0) {
         rooms.delete(workspaceId);
+        participants.delete(workspaceId);
         stopWatcher(workspaceId).catch((err) => {
           console.error(`Failed to stop watcher for "${workspaceId}":`, err);
         });
@@ -194,5 +498,7 @@ function closeWebSocket() {
 module.exports = {
   setupWebSocket,
   broadcast,
+  startWorkspaceWatcher,
+  closeWorkspace,
   closeWebSocket,
 };

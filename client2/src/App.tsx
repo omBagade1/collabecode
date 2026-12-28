@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Terminal } from '@xterm/xterm';
+import * as Y from 'yjs';
 import { api } from './api';
-import type { FsEvent, TreeNode, WsMessage, WorkspaceInfo } from './types';
+import type {
+  FsEvent,
+  RoomParticipant,
+  TreeNode,
+  WsMessage,
+  WorkspaceInfo,
+} from './types';
 import WorkspaceBar from './components/WorkspaceBar';
 import FileExplorer from './components/FileExplorer';
 import MonacoEditor from './components/MonacoEditor';
@@ -11,6 +18,57 @@ interface EditorTab {
   path: string;
   content: string;
   savedContent: string;
+}
+
+const RECENT_ROOMS_KEY = 'collabcode.recentRooms';
+const DISPLAY_NAME_KEY = 'collabcode.displayName';
+const REMOTE_ORIGIN = {};
+
+function encodeBase64(value: Uint8Array) {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let offset = 0; offset < value.length; offset += chunkSize) {
+    binary += String.fromCharCode(...value.subarray(offset, offset + chunkSize));
+  }
+  return window.btoa(binary);
+}
+
+function decodeBase64(value: string) {
+  const binary = window.atob(value);
+  const update = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    update[index] = binary.charCodeAt(index);
+  }
+  return update;
+}
+
+function getRecentRooms(): WorkspaceInfo[] {
+  return (window.localStorage.getItem(RECENT_ROOMS_KEY) ?? '')
+    .split(',')
+    .filter(Boolean)
+    .map((id) => ({ id }));
+}
+
+function rememberRoom(id: string): WorkspaceInfo[] {
+  const rooms = [
+    { id },
+    ...getRecentRooms().filter((workspace) => workspace.id !== id),
+  ].slice(0, 10);
+  window.localStorage.setItem(
+    RECENT_ROOMS_KEY,
+    rooms.map((workspace) => workspace.id).join(',')
+  );
+  return rooms;
+}
+
+function getDisplayName() {
+  const storedName = window.sessionStorage.getItem(DISPLAY_NAME_KEY);
+  if (storedName) {
+    return storedName;
+  }
+  const name = `Guest-${window.crypto.randomUUID().slice(0, 4)}`;
+  window.sessionStorage.setItem(DISPLAY_NAME_KEY, name);
+  return name;
 }
 
 function findTreeNode(nodes: TreeNode[], path: string): TreeNode | undefined {
@@ -44,7 +102,7 @@ function getCreationDirectory(tree: TreeNode[], selectedPath: string | null) {
 }
 
 export default function App() {
-  const [workspaces, setWorkspaces] = useState<WorkspaceInfo[]>([]);
+  const [workspaces, setWorkspaces] = useState<WorkspaceInfo[]>(getRecentRooms);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [tree, setTree] = useState<TreeNode[]>([]);
   const [openFiles, setOpenFiles] = useState<EditorTab[]>([]);
@@ -55,11 +113,22 @@ export default function App() {
   const [terminalExited, setTerminalExited] = useState(false);
   const [terminalRunning, setTerminalRunning] = useState(false);
   const [wsConnected, setWsConnected] = useState(false);
+  const [participants, setParticipants] = useState<RoomParticipant[]>([]);
+  const [displayName, setDisplayName] = useState(
+    getDisplayName
+  );
+  const [collabReady, setCollabReady] = useState(false);
+  const [inviteCopied, setInviteCopied] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const handlerRef = useRef<(data: WsMessage) => void>(() => {});
   const activeIdRef = useRef<string | null>(null);
   const terminalRef = useRef<Terminal | null>(null);
+  const collabDocRef = useRef<{
+    workspaceId: string;
+    path: string;
+    doc: Y.Doc;
+  } | null>(null);
 
   useEffect(() => {
     activeIdRef.current = activeId;
@@ -67,9 +136,15 @@ export default function App() {
 
   const activeFile = openFiles.find((file) => file.path === activeFilePath) ?? null;
 
-  const showError = (message: string) => {
+  const showError = useCallback((message: string) => {
     setError(message);
-  };
+  }, []);
+
+  const sendWs = useCallback((msg: unknown) => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify(msg));
+    }
+  }, []);
 
   const loadTree = useCallback(async (wsId: string) => {
     try {
@@ -78,7 +153,7 @@ export default function App() {
     } catch (e) {
       showError(e instanceof Error ? e.message : String(e));
     }
-  }, []);
+  }, [showError]);
 
   const openFileByPath = useCallback(async (path: string) => {
     const wsId = activeIdRef.current;
@@ -103,7 +178,7 @@ export default function App() {
     } catch (e) {
       showError(e instanceof Error ? e.message : String(e));
     }
-  }, [openFiles]);
+  }, [openFiles, showError]);
 
   const selectWorkspace = (id: string) => {
     if (id === activeId) {
@@ -120,13 +195,24 @@ export default function App() {
     setActiveFilePath(null);
     setSelectedPath(null);
     setReloadNotice(null);
+    setParticipants([]);
+    const url = new URL(window.location.href);
+    url.searchParams.set('room', id);
+    window.history.replaceState(null, '', url);
     void loadTree(id);
   };
 
   useEffect(() => {
+    const roomId = new URLSearchParams(window.location.search).get('room');
+    if (!roomId) {
+      return;
+    }
     api
-      .listWorkspaces()
-      .then((res) => setWorkspaces(res.workspaces))
+      .getWorkspace(roomId)
+      .then(() => {
+        setWorkspaces(rememberRoom(roomId));
+        selectWorkspace(roomId);
+      })
       .catch((e) => showError(e instanceof Error ? e.message : String(e)));
   }, []);
 
@@ -160,6 +246,9 @@ export default function App() {
           deletedCleanFiles.add(ev.path);
         }
       } else if (current && ev.event === 'change') {
+        if (collabDocRef.current?.path === ev.path) {
+          continue;
+        }
         if (current.content !== current.savedContent) {
           setReloadNotice('File changed on disk (unsaved edits present)');
         } else {
@@ -199,12 +288,45 @@ export default function App() {
     switch (data.type) {
       case 'connected':
         setWsConnected(true);
+        sendWs({
+          type: 'presence:join',
+          name: displayName.trim().slice(0, 32) || 'Guest',
+        });
         if (activeIdRef.current) {
           void loadTree(activeIdRef.current);
         }
         break;
       case 'fs:events':
         handleFsEvents(data.events);
+        break;
+      case 'presence:update':
+        setParticipants(data.participants);
+        break;
+      case 'collab:state':
+      case 'collab:update': {
+        const activeDoc = collabDocRef.current;
+        if (activeDoc?.path !== data.path) {
+          break;
+        }
+        try {
+          Y.applyUpdate(activeDoc.doc, decodeBase64(data.update), REMOTE_ORIGIN);
+          setCollabReady(true);
+        } catch (e) {
+          showError(e instanceof Error ? e.message : String(e));
+        }
+        break;
+      }
+      case 'collab:saved':
+        setOpenFiles((files) =>
+          files.map((file) =>
+            file.path === data.path
+              ? { ...file, savedContent: data.content }
+              : file
+          )
+        );
+        break;
+      case 'collab:error':
+        showError(data.error);
         break;
       case 'terminal:output':
         terminalRef.current?.write(data.data);
@@ -238,9 +360,10 @@ export default function App() {
     }
     setWsConnected(false);
     setTerminalRunning(false);
-    const ws = new WebSocket(
-      `ws://localhost:3000?workspaceId=${encodeURIComponent(activeId)}`
-    );
+    const url = new URL('/ws', window.location.href);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    url.searchParams.set('workspaceId', activeId);
+    const ws = new WebSocket(url);
     wsRef.current = ws;
     ws.onmessage = (ev) => {
       try {
@@ -253,6 +376,8 @@ export default function App() {
     ws.onclose = (ev) => {
       setWsConnected(false);
       setTerminalRunning(false);
+      setParticipants([]);
+      setCollabReady(false);
       if (ev.code === 1008) {
         showError('Workspace not found');
       }
@@ -267,11 +392,58 @@ export default function App() {
     };
   }, [activeId]);
 
-  const sendWs = useCallback((msg: unknown) => {
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify(msg));
+  useEffect(() => {
+    if (!activeId || !activeFilePath || !wsConnected) {
+      setCollabReady(false);
+      return;
     }
-  }, []);
+
+    const doc = new Y.Doc();
+    const text = doc.getText('content');
+    const currentDoc = { workspaceId: activeId, path: activeFilePath, doc };
+    collabDocRef.current = currentDoc;
+    setCollabReady(false);
+
+    const handleUpdate = (update: Uint8Array, origin: unknown) => {
+      if (origin !== REMOTE_ORIGIN) {
+        sendWs({
+          type: 'collab:update',
+          path: activeFilePath,
+          update: encodeBase64(update),
+        });
+      }
+    };
+    const handleTextChange = () => {
+      const content = text.toString();
+      setOpenFiles((files) =>
+        files.map((file) =>
+          file.path === activeFilePath ? { ...file, content } : file
+        )
+      );
+    };
+
+    doc.on('update', handleUpdate);
+    text.observe(handleTextChange);
+    sendWs({ type: 'collab:join', path: activeFilePath });
+
+    return () => {
+      sendWs({ type: 'collab:leave', path: activeFilePath });
+      doc.off('update', handleUpdate);
+      text.unobserve(handleTextChange);
+      if (collabDocRef.current === currentDoc) {
+        collabDocRef.current = null;
+      }
+      doc.destroy();
+    };
+  }, [activeId, activeFilePath, wsConnected, sendWs]);
+
+  const handleDisplayNameChange = (name: string) => {
+    setDisplayName(name);
+    window.sessionStorage.setItem(DISPLAY_NAME_KEY, name);
+    if (wsConnected && name.trim() && name.trim().length <= 32) {
+      sendWs({ type: 'presence:join', name: name.trim() });
+    }
+  };
 
   const registerTerminal = useCallback((term: Terminal) => {
     terminalRef.current = term;
@@ -283,23 +455,11 @@ export default function App() {
   }, []);
 
   const handleSave = useCallback(async () => {
-    if (!activeFile || !activeId) {
+    if (!activeFile || !activeId || !wsConnected) {
       return;
     }
-    const contentToSave = activeFile.content;
-    try {
-      await api.saveFile(activeId, activeFile.path, contentToSave);
-      setOpenFiles((files) =>
-        files.map((file) =>
-          file.path === activeFile.path
-            ? { ...file, savedContent: contentToSave }
-            : file
-        )
-      );
-    } catch (e) {
-      showError(e instanceof Error ? e.message : String(e));
-    }
-  }, [activeFile, activeId]);
+    sendWs({ type: 'collab:save', path: activeFile.path });
+  }, [activeFile, activeId, sendWs, wsConnected]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -325,13 +485,7 @@ export default function App() {
       const entry = await api.createEntry(activeId, entryPath, 'file');
       setSelectedPath(entry.path);
       await loadTree(activeId);
-      const file = await api.getFileContent(activeId, entry.path);
-      setOpenFiles((files) =>
-        files.some((openFile) => openFile.path === file.path)
-          ? files
-          : [...files, { ...file, savedContent: file.content }]
-      );
-      setActiveFilePath(file.path);
+      await openFileByPath(entry.path);
     } catch (e) {
       showError(e instanceof Error ? e.message : String(e));
     }
@@ -414,18 +568,40 @@ export default function App() {
       .catch((e) => showError(e instanceof Error ? e.message : String(e)));
   };
 
-  const handleCreateWorkspace = async (id?: string) => {
+  const handleCreateWorkspace = async () => {
     try {
-      await api.createWorkspace(id);
-      const list = await api.listWorkspaces();
-      setWorkspaces(list.workspaces);
-      if (id) {
-        selectWorkspace(id);
-      }
+      const { id } = await api.createWorkspace();
+      setWorkspaces(rememberRoom(id));
+      selectWorkspace(id);
     } catch (e) {
       showError(e instanceof Error ? e.message : String(e));
     }
   };
+
+  const handleJoinWorkspace = async (id: string) => {
+    try {
+      await api.getWorkspace(id);
+      setWorkspaces(rememberRoom(id));
+      selectWorkspace(id);
+    } catch (e) {
+      showError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleCopyInvite = useCallback(async () => {
+    if (!activeId) {
+      return;
+    }
+    const url = new URL(window.location.href);
+    url.searchParams.set('room', activeId);
+    try {
+      await navigator.clipboard.writeText(url.toString());
+      setInviteCopied(true);
+      window.setTimeout(() => setInviteCopied(false), 1500);
+    } catch (e) {
+      showError(e instanceof Error ? e.message : String(e));
+    }
+  }, [activeId]);
 
   const handleDeleteWorkspace = async (id: string) => {
     if (
@@ -437,10 +613,17 @@ export default function App() {
     }
     try {
       await api.deleteWorkspace(id);
-      const list = await api.listWorkspaces();
-      setWorkspaces(list.workspaces);
+      const rooms = getRecentRooms().filter((workspace) => workspace.id !== id);
+      window.localStorage.setItem(
+        RECENT_ROOMS_KEY,
+        rooms.map((workspace) => workspace.id).join(',')
+      );
+      setWorkspaces(rooms);
       if (activeId === id) {
         setActiveId(null);
+        const url = new URL(window.location.href);
+        url.searchParams.delete('room');
+        window.history.replaceState(null, '', url);
         setOpenFiles([]);
         setActiveFilePath(null);
         setSelectedPath(null);
@@ -456,9 +639,15 @@ export default function App() {
       <WorkspaceBar
         workspaces={workspaces}
         activeId={activeId}
+        displayName={displayName}
+        participants={participants}
+        onDisplayNameChange={handleDisplayNameChange}
+        inviteCopied={inviteCopied}
         onCreate={handleCreateWorkspace}
+        onJoin={(id) => void handleJoinWorkspace(id)}
         onDelete={handleDeleteWorkspace}
         onSelect={selectWorkspace}
+        onCopyInvite={() => void handleCopyInvite()}
       />
       <div className="app-main">
         <FileExplorer
@@ -507,7 +696,10 @@ export default function App() {
             </div>
             <div className="editor-toolbar">
               <span>{activeFile ? activeFile.path : 'No file open'}</span>
-              <button onClick={() => void handleSave()} disabled={!activeFile}>
+              <button
+                onClick={() => void handleSave()}
+                disabled={!activeFile || !wsConnected}
+              >
                 Save
               </button>
             </div>
@@ -515,14 +707,13 @@ export default function App() {
               <MonacoEditor
                 key={activeFile.path}
                 path={activeFile.path}
-                value={activeFile.content}
-                onChange={(content) =>
-                  setOpenFiles((files) =>
-                    files.map((file) =>
-                      file.path === activeFile.path ? { ...file, content } : file
-                    )
-                  )
+                sharedText={
+                  collabDocRef.current?.path === activeFile.path
+                    ? collabDocRef.current.doc.getText('content')
+                    : null
                 }
+                ready={collabReady}
+                onError={showError}
               />
             ) : (
               <div className="editor-empty">Select a file</div>

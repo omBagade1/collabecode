@@ -51,8 +51,8 @@ async function workspaceExists(workspaceId) {
   }
 }
 
-async function createWorkspace(workspaceId) {
-  const id = workspaceId === undefined ? crypto.randomUUID() : workspaceId;
+async function createWorkspace() {
+  const id = crypto.randomUUID();
   const workspacePath = getWorkspacePath(id);
 
   try {
@@ -65,14 +65,6 @@ async function createWorkspace(workspaceId) {
   }
 
   return { id, path: workspacePath };
-}
-
-async function listWorkspaces() {
-  await ensureWorkspacesRoot();
-  const entries = await fs.readdir(WORKSPACES_ROOT, { withFileTypes: true });
-  return entries
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => ({ id: entry.name }));
 }
 
 async function deleteWorkspace(workspaceId) {
@@ -130,7 +122,6 @@ module.exports = {
   getWorkspacePath,
   workspaceExists,
   createWorkspace,
-  listWorkspaces,
   deleteWorkspace,
   resolveSafePath,
   toRelativePath,
