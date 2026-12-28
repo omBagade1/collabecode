@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import '@xterm/xterm/css/xterm.css';
 
 interface TerminalPanelProps {
   send: (msg: unknown) => void;
@@ -22,8 +23,6 @@ export default function TerminalPanel({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const autoStartedRef = useRef(false);
-  const commandInputRef = useRef<HTMLInputElement | null>(null);
-  const [command, setCommand] = useState('');
 
   useEffect(() => {
     const container = containerRef.current;
@@ -95,12 +94,6 @@ export default function TerminalPanel({
     }
   }, [canStart, startTerminal]);
 
-  useEffect(() => {
-    if (isRunning) {
-      commandInputRef.current?.focus();
-    }
-  }, [isRunning]);
-
   return (
     <div className="terminal-panel">
       <div className="terminal-header">
@@ -126,33 +119,6 @@ export default function TerminalPanel({
         ref={containerRef}
         onClick={() => terminalRef.current?.focus()}
       />
-      <form
-        className="terminal-command-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!isRunning || !command.trim()) {
-            return;
-          }
-          send({ type: 'terminal:input', data: `${command}\r` });
-          setCommand('');
-        }}
-      >
-        <span aria-hidden="true">&gt;</span>
-        <input
-          aria-label="Terminal command"
-          autoComplete="off"
-          disabled={!isRunning}
-          onChange={(event) => setCommand(event.target.value)}
-          placeholder={
-            isRunning
-              ? 'Type a command and press Enter'
-              : 'Select a workspace to start the terminal'
-          }
-          ref={commandInputRef}
-          spellCheck={false}
-          value={command}
-        />
-      </form>
       {isExited && <div className="terminal-exited">Terminal exited</div>}
     </div>
   );

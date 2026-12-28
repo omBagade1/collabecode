@@ -212,9 +212,15 @@ export default function App() {
       case 'terminal:exit':
         setTerminalRunning(false);
         setTerminalExited(true);
+        terminalRef.current?.writeln(
+          `\r\n[Process exited with code ${data.exitCode}]`
+        );
         break;
       case 'error':
         setTerminalRunning(false);
+        terminalRef.current?.writeln(
+          `\r\n\x1b[31m[Terminal error]\x1b[0m ${data.error}`
+        );
         showError(data.error);
         break;
     }

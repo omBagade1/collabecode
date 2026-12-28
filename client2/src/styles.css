@@ -416,40 +416,6 @@ input:focus {
   padding: 5px 8px;
 }
 
-.terminal-command-form {
-  display: flex;
-  height: 36px;
-  flex: 0 0 36px;
-  align-items: center;
-  gap: 8px;
-  border-top: 1px solid #333333;
-  background: #252526;
-  padding: 0 10px;
-}
-
-.terminal-command-form span {
-  color: #4ec9b0;
-  font-family: Consolas, monospace;
-}
-
-.terminal-command-form input {
-  height: 28px;
-  flex: 1 1 auto;
-  border: 0;
-  background: transparent;
-  padding: 0;
-  font-family: Consolas, monospace;
-  font-size: 12px;
-}
-
-.terminal-command-form input:focus {
-  border: 0;
-}
-
-.terminal-command-form input:disabled {
-  opacity: 0.6;
-}
-
 .terminal-actions {
   display: flex;
   gap: 5px;
