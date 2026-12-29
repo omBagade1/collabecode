@@ -462,6 +462,156 @@ input:focus {
   font-size: 11px;
 }
 
+.home-app .workspace-bar {
+  gap: 12px;
+}
+
+.home-bar-context {
+  border-left: 1px solid #333333;
+  color: #858585;
+  padding-left: 12px;
+  font-size: 12px;
+}
+
+.home-main {
+  min-height: 0;
+}
+
+.home-sidebar {
+  width: 260px;
+  min-width: 220px;
+  flex-basis: 260px;
+}
+
+.home-join-form {
+  display: grid;
+  gap: 7px;
+  padding: 10px 8px 14px;
+}
+
+.home-join-form label {
+  color: #bbbbbb;
+  font-size: 11px;
+}
+
+.home-join-controls {
+  display: grid;
+  gap: 6px;
+}
+
+.home-join-controls input {
+  width: 100%;
+  font-size: 12px;
+}
+
+.home-join-controls button {
+  justify-self: start;
+  font-size: 12px;
+}
+
+.home-room-list {
+  flex: 0 1 auto;
+  padding-top: 4px;
+}
+
+.home-room {
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+}
+
+.home-room:hover:not(:disabled) {
+  background: #2a2d2e;
+}
+
+.home-room-id {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.home-empty {
+  margin: 8px 12px;
+  color: #858585;
+  font-size: 11px;
+}
+
+.home-workbench {
+  min-width: 0;
+}
+
+.home-welcome-area {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: 36px;
+}
+
+.home-welcome {
+  width: min(620px, 100%);
+}
+
+.home-kicker {
+  margin: 0 0 14px;
+  color: #858585;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+}
+
+.home-welcome h1 {
+  margin: 0;
+  color: #e7e7e7;
+  font-size: clamp(30px, 4vw, 42px);
+  font-weight: 400;
+  letter-spacing: -0.04em;
+}
+
+.home-description {
+  max-width: 460px;
+  margin: 14px 0 24px;
+  color: #a0a0a0;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.home-create-button {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  gap: 14px;
+  border-color: #007acc;
+  border-radius: 3px;
+  background: #007acc;
+  color: #ffffff;
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+.home-create-button:hover:not(:disabled) {
+  border-color: #1689d4;
+  background: #1689d4;
+}
+
+.home-create-button span {
+  font-size: 16px;
+}
+
+.home-capabilities {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px;
+  margin-top: 34px;
+  border-top: 1px solid #333333;
+  padding-top: 14px;
+  color: #858585;
+  font-size: 11px;
+}
+
 @media (max-width: 720px) {
   .workspace-bar {
     gap: 8px;
@@ -497,5 +647,58 @@ input:focus {
     width: 210px;
     min-width: 180px;
     flex-basis: 210px;
+  }
+
+  .home-main {
+    flex-direction: column;
+    overflow: auto;
+  }
+
+  .home-sidebar {
+    order: 1;
+    width: 100%;
+    min-width: 0;
+    max-height: 240px;
+    flex: 0 0 auto;
+    border-right: 0;
+    border-bottom: 1px solid #333333;
+  }
+
+  .home-join-form {
+    grid-template-columns: minmax(120px, 1fr) auto;
+    align-items: end;
+    padding: 8px;
+  }
+
+  .home-join-form label {
+    grid-column: 1 / -1;
+  }
+
+  .home-join-controls {
+    grid-template-columns: minmax(100px, 1fr) auto;
+  }
+
+  .home-join-controls button {
+    justify-self: stretch;
+  }
+
+  .home-room-list {
+    overflow: auto;
+  }
+
+  .home-welcome-area {
+    align-items: flex-start;
+    justify-content: flex-start;
+    padding: 28px 20px;
+  }
+
+  .home-workbench {
+    order: 0;
+    min-height: 300px;
+    flex: 1 0 300px;
+  }
+
+  .home-capabilities {
+    gap: 14px;
   }
 }

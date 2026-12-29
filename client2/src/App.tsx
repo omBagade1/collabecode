@@ -11,6 +11,7 @@ import type {
 } from './types';
 import WorkspaceBar from './components/WorkspaceBar';
 import FileExplorer from './components/FileExplorer';
+import HomePage from './components/HomePage';
 import MonacoEditor from './components/MonacoEditor';
 import TerminalPanel from './components/TerminalPanel';
 
@@ -569,6 +570,7 @@ export default function App() {
   };
 
   const handleCreateWorkspace = async () => {
+    setError(null);
     try {
       const { id } = await api.createWorkspace();
       setWorkspaces(rememberRoom(id));
@@ -579,6 +581,7 @@ export default function App() {
   };
 
   const handleJoinWorkspace = async (id: string) => {
+    setError(null);
     try {
       await api.getWorkspace(id);
       setWorkspaces(rememberRoom(id));
@@ -632,6 +635,17 @@ export default function App() {
       showError(e instanceof Error ? e.message : String(e));
     }
   };
+
+  if (!activeId) {
+    return (
+      <HomePage
+        workspaces={workspaces}
+        error={error}
+        onCreate={() => void handleCreateWorkspace()}
+        onJoin={(id) => void handleJoinWorkspace(id)}
+      />
+    );
+  }
 
   return (
     <div className="app">
