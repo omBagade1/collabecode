@@ -71,6 +71,7 @@ async function getCollaborativeDoc(workspaceId, filePath) {
       filePath,
       doc,
       clients: new Set(),
+      cursors: new Map(),
       saveTimer: null,
       saveChain: Promise.resolve(),
       version: 0,
@@ -196,6 +197,15 @@ function closeWorkspace(workspaceId) {
 }
 
 async function releaseCollaborativeDoc(state, ws) {
+  const cursor = state.cursors.get(ws.collabParticipantId);
+  if (cursor) {
+    state.cursors.delete(ws.collabParticipantId);
+    broadcastCollab(state, {
+      ...cursor,
+      position: null,
+      selection: null,
+    }, ws);
+  }
   state.clients.delete(ws);
   ws.collabDocuments.delete(state.key);
   if (state.clients.size > 0) {
@@ -249,7 +259,61 @@ async function handleMessage(ws, connectionId, workspaceId, raw) {
         participants.set(workspaceId, roomParticipants);
       }
       roomParticipants.set(connectionId, msg.name.trim());
+      ws.collabParticipantId = connectionId;
+      ws.collabParticipantName = msg.name.trim();
       broadcastPresence(workspaceId);
+      break;
+    }
+
+    case 'collab:cursor': {
+      if (
+        typeof msg.path !== 'string' ||
+        !msg.path.trim() ||
+        (msg.position !== null &&
+          (!msg.position ||
+            !Number.isInteger(msg.position.lineNumber) ||
+            !Number.isInteger(msg.position.column) ||
+            msg.position.lineNumber < 1 ||
+            msg.position.column < 1))
+      ) {
+        send(ws, { type: 'collab:error', error: 'Invalid cursor position' });
+        return;
+      }
+      const state = collaborativeDocs.get(getCollabKey(workspaceId, msg.path));
+      if (!state || !ws.collabDocuments.has(state.key)) {
+        send(ws, { type: 'collab:error', error: 'Join the file before sharing a cursor' });
+        return;
+      }
+      const validSelection = msg.selection === null || (
+        msg.selection &&
+        Number.isInteger(msg.selection.startLineNumber) &&
+        Number.isInteger(msg.selection.startColumn) &&
+        Number.isInteger(msg.selection.endLineNumber) &&
+        Number.isInteger(msg.selection.endColumn) &&
+        msg.selection.startLineNumber >= 1 &&
+        msg.selection.startColumn >= 1 &&
+        msg.selection.endLineNumber >= 1 &&
+        msg.selection.endColumn >= 1
+      );
+      if (!validSelection) {
+        send(ws, { type: 'collab:error', error: 'Invalid cursor selection' });
+        return;
+      }
+      const selection = msg.selection;
+      const cursor = {
+        type: 'collab:cursor',
+        participantId: connectionId,
+        name: ws.collabParticipantName || 'Guest',
+        path: state.filePath,
+        position: msg.position,
+        selection,
+      };
+      if (msg.position) {
+        state.cursors.set(connectionId, cursor);
+      } else {
+        state.cursors.delete(connectionId);
+      }
+      broadcastCollab(state, cursor, ws);
       break;
     }
 
@@ -269,6 +333,9 @@ async function handleMessage(ws, connectionId, workspaceId, raw) {
         path: state.filePath,
         update: Buffer.from(Y.encodeStateAsUpdate(state.doc)).toString('base64'),
       });
+      for (const cursor of state.cursors.values()) {
+        send(ws, cursor);
+      }
       break;
     }
 

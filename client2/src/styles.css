@@ -178,6 +178,24 @@ input:focus {
   white-space: nowrap;
 }
 
+.remote-cursor {
+  border-left: 2px solid #e5a84b;
+}
+
+.remote-selection {
+  background: rgba(229, 168, 75, 0.28);
+  border: 1px solid rgba(229, 168, 75, 0.65);
+}
+
+.remote-cursor-label {
+  color: #1e1e1e;
+  background: #e5a84b;
+  border-radius: 3px;
+  padding: 1px 4px;
+  margin-left: 2px;
+  font-size: 11px;
+}
+
 .workspace-actions input {
   width: 140px;
   font-size: 12px;

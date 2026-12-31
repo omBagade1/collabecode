@@ -24,10 +24,29 @@ export interface RoomParticipant {
   name: string;
 }
 
+export interface RemoteSelection {
+  startLineNumber: number;
+  startColumn: number;
+  endLineNumber: number;
+  endColumn: number;
+}
+
+export interface RemoteCursor {
+  id: string;
+  name: string;
+  path: string;
+  position: {
+    lineNumber: number;
+    column: number;
+  };
+  selection: RemoteSelection | null;
+}
+
 export type WsMessage =
   | { type: 'connected'; workspaceId: string }
   | { type: 'fs:events'; events: FsEvent[] }
   | { type: 'presence:update'; participants: RoomParticipant[] }
+  | { type: 'collab:cursor'; participantId: string; name: string; path: string; position: { lineNumber: number; column: number } | null; selection: RemoteSelection | null }
   | { type: 'collab:state'; path: string; update: string }
   | { type: 'collab:update'; path: string; update: string }
   | { type: 'collab:saved'; path: string; content: string; version: number }

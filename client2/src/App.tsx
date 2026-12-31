@@ -5,6 +5,8 @@ import { api } from './api';
 import type {
   FsEvent,
   RoomParticipant,
+  RemoteCursor,
+  RemoteSelection,
   TreeNode,
   WsMessage,
   WorkspaceInfo,
@@ -115,6 +117,7 @@ export default function App() {
   const [terminalRunning, setTerminalRunning] = useState(false);
   const [wsConnected, setWsConnected] = useState(false);
   const [participants, setParticipants] = useState<RoomParticipant[]>([]);
+  const [remoteCursors, setRemoteCursors] = useState<RemoteCursor[]>([]);
   const [displayName, setDisplayName] = useState(
     getDisplayName
   );
@@ -197,6 +200,7 @@ export default function App() {
     setSelectedPath(null);
     setReloadNotice(null);
     setParticipants([]);
+    setRemoteCursors([]);
     const url = new URL(window.location.href);
     url.searchParams.set('room', id);
     window.history.replaceState(null, '', url);
@@ -303,6 +307,24 @@ export default function App() {
       case 'presence:update':
         setParticipants(data.participants);
         break;
+      case 'collab:cursor':
+        setRemoteCursors((cursors) => {
+          const next = cursors.filter((cursor) => cursor.id !== data.participantId);
+          if (!data.position) {
+            return next;
+          }
+          return [
+            ...next,
+            {
+              id: data.participantId,
+              name: data.name,
+              path: data.path,
+              position: data.position,
+              selection: data.selection,
+            },
+          ];
+        });
+        break;
       case 'collab:state':
       case 'collab:update': {
         const activeDoc = collabDocRef.current;
@@ -378,6 +400,7 @@ export default function App() {
       setWsConnected(false);
       setTerminalRunning(false);
       setParticipants([]);
+      setRemoteCursors([]);
       setCollabReady(false);
       if (ev.code === 1008) {
         showError('Workspace not found');
@@ -445,6 +468,21 @@ export default function App() {
       sendWs({ type: 'presence:join', name: name.trim() });
     }
   };
+
+  const handleCursorChange = useCallback(
+    (position: { lineNumber: number; column: number }, selection: RemoteSelection | null) => {
+      if (!activeFilePath || !wsConnected) {
+        return;
+      }
+      sendWs({
+        type: 'collab:cursor',
+        path: activeFilePath,
+        position,
+        selection,
+      });
+    },
+    [activeFilePath, sendWs, wsConnected]
+  );
 
   const registerTerminal = useCallback((term: Terminal) => {
     terminalRef.current = term;
@@ -728,6 +766,10 @@ export default function App() {
                 }
                 ready={collabReady}
                 onError={showError}
+                remoteCursors={remoteCursors.filter(
+                  (cursor) => cursor.path === activeFile.path
+                )}
+                onCursorChange={handleCursorChange}
               />
             ) : (
               <div className="editor-empty">Select a file</div>

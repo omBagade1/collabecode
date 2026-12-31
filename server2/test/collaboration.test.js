@@ -139,6 +139,43 @@ test('room presence is isolated and concurrent edits converge and persist', asyn
   send(b, { type: 'collab:join', path: 'shared.js' });
   const [aInitial, bInitial] = await Promise.all([aState, bState]);
 
+  const bCursor = waitForMessage(
+    b,
+    (message) =>
+      message.type === 'collab:cursor' &&
+      message.path === 'shared.js' &&
+      message.name === 'Alice'
+  );
+  send(a, {
+    type: 'collab:cursor',
+    path: 'shared.js',
+    position: { lineNumber: 1, column: 3 },
+    selection: {
+      startLineNumber: 1,
+      startColumn: 1,
+      endLineNumber: 1,
+      endColumn: 3,
+    },
+  });
+  const receivedCursor = await bCursor;
+  assert.deepEqual(receivedCursor.position, { lineNumber: 1, column: 3 });
+  assert.equal(receivedCursor.selection.endColumn, 3);
+
+  const c = await connectClient(roomA.id);
+  const cState = waitForMessage(
+    c,
+    (message) => message.type === 'collab:state' && message.path === 'shared.js'
+  );
+  send(c, { type: 'collab:join', path: 'shared.js' });
+  await cState;
+  const existingCursor = await waitForMessage(
+    c,
+    (message) =>
+      message.type === 'collab:cursor' &&
+      message.participantId === receivedCursor.participantId
+  );
+  assert.deepEqual(existingCursor.position, { lineNumber: 1, column: 3 });
+
   const aDoc = new Y.Doc();
   const bDoc = new Y.Doc();
   Y.applyUpdate(aDoc, Buffer.from(aInitial.update, 'base64'));
@@ -209,6 +246,16 @@ test('room presence is isolated and concurrent edits converge and persist', asyn
   assert.equal(aText.toString(), externalContent);
   assert.equal(externalSaved.content, externalContent);
   assert.equal((await readFile(roomA.id, 'shared.js')).content, externalContent);
+
+  const cursorCleared = waitForMessage(
+    b,
+    (message) =>
+      message.type === 'collab:cursor' &&
+      message.participantId === receivedCursor.participantId &&
+      message.position === null
+  );
+  send(a, { type: 'collab:leave', path: 'shared.js' });
+  await cursorCleared;
 
   aDoc.destroy();
   bDoc.destroy();
