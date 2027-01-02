@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const fs = require('fs/promises');
+const fsSync = require('fs');
 const path = require('path');
 const {
   WORKSPACES_ROOT,
@@ -10,6 +11,41 @@ const { AppError } = require('../middleware/errorHandler');
 
 async function ensureWorkspacesRoot() {
   await fs.mkdir(WORKSPACES_ROOT, { recursive: true });
+}
+
+function isPathInside(parentPath, targetPath) {
+  const relative = path.relative(parentPath, targetPath);
+  return (
+    relative === '' ||
+    (!relative.startsWith('..' + path.sep) &&
+      relative !== '..' &&
+      !path.isAbsolute(relative))
+  );
+}
+
+function assertNoSymlinks(workspacePath, targetPath) {
+  const relative = path.relative(workspacePath, targetPath);
+  if (!relative) {
+    return;
+  }
+
+  let current = workspacePath;
+  for (const segment of relative.split(path.sep).filter(Boolean)) {
+    current = path.join(current, segment);
+    try {
+      if (fsSync.lstatSync(current).isSymbolicLink()) {
+        throw new AppError('Symbolic links are not allowed in workspace paths', 400);
+      }
+    } catch (err) {
+      if (err instanceof AppError) {
+        throw err;
+      }
+      if (err.code !== 'ENOENT') {
+        throw err;
+      }
+      break;
+    }
+  }
 }
 
 function isValidWorkspaceId(workspaceId) {
@@ -92,6 +128,40 @@ function resolveSafePath(workspaceId, userPath = '') {
     path.isAbsolute(relative)
   ) {
     throw new AppError('Path escapes workspace root', 400);
+  }
+
+  assertNoSymlinks(workspacePath, resolved);
+
+  try {
+    if (fsSync.existsSync(resolved)) {
+      const realWorkspace = fsSync.realpathSync(workspacePath);
+      const realTarget = fsSync.realpathSync(resolved);
+      if (!isPathInside(realWorkspace, realTarget)) {
+        throw new AppError('Path escapes workspace root', 400);
+      }
+    } else {
+      let existingParent = path.dirname(resolved);
+      while (!fsSync.existsSync(existingParent)) {
+        const parent = path.dirname(existingParent);
+        if (parent === existingParent) {
+          break;
+        }
+        existingParent = parent;
+      }
+      const realWorkspace = fsSync.realpathSync(workspacePath);
+      const realParent = fsSync.realpathSync(existingParent);
+      if (!isPathInside(realWorkspace, realParent)) {
+        throw new AppError('Path escapes workspace root', 400);
+      }
+    }
+  } catch (err) {
+    if (err instanceof AppError) {
+      throw err;
+    }
+    if (err.code === 'ENOENT') {
+      throw new AppError('File or folder not found', 404);
+    }
+    throw err;
   }
 
   return resolved;

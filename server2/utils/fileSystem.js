@@ -14,6 +14,13 @@ function requireNonEmptyPath(userPath, fieldName = 'path') {
   }
 }
 
+function assertFileSize(content) {
+  const maxBytes = Number(process.env.MAX_FILE_SIZE_BYTES || 10_485_760);
+  if (Buffer.byteLength(content, 'utf8') > maxBytes) {
+    throw new AppError('File is too large', 413);
+  }
+}
+
 function ensureNotRoot(workspaceId, targetPath) {
   if (targetPath === getWorkspacePath(workspaceId)) {
     throw new AppError('Operation is not allowed on workspace root', 400);
@@ -104,6 +111,10 @@ async function readFile(workspaceId, userPath) {
     if (!stat.isFile()) {
       throw new AppError('Path is not a file', 400);
     }
+    const maxBytes = Number(process.env.MAX_FILE_SIZE_BYTES || 10_485_760);
+    if (stat.size > maxBytes) {
+      throw new AppError('File is too large', 413);
+    }
     const content = await fs.readFile(fullPath, 'utf8');
     return {
       path: toRelativePath(workspaceId, fullPath),
@@ -119,6 +130,7 @@ async function writeFile(workspaceId, userPath, content) {
   if (typeof content !== 'string') {
     throw new AppError('content must be a string', 400);
   }
+  assertFileSize(content);
 
   const fullPath = resolveSafePath(workspaceId, userPath);
   ensureNotRoot(workspaceId, fullPath);
@@ -149,6 +161,7 @@ async function createEntry(workspaceId, userPath, type, content = '') {
       if (typeof content !== 'string') {
         throw new AppError('content must be a string', 400);
       }
+      assertFileSize(content);
       await fs.mkdir(path.dirname(fullPath), { recursive: true });
       await fs.writeFile(fullPath, content, { encoding: 'utf8', flag: 'wx' });
     }

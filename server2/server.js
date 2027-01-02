@@ -1,5 +1,8 @@
 const http = require('http');
 const express = require('express');
+const helmet = require('helmet');
+const cors = require('cors');
+const { rateLimit } = require('express-rate-limit');
 const { ensureWorkspacesRoot } = require('./utils/workspace');
 const { stopAllWatchers } = require('./utils/watcher');
 const { killAllTerminals } = require('./utils/terminal');
@@ -12,7 +15,68 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const HOST = process.env.HOST || '127.0.0.1';
 
-app.use(express.json());
+app.disable('x-powered-by');
+app.use(helmet());
+
+const allowedOrigins = (process.env.CORS_ORIGINS || '')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin || allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+      callback(null, true);
+      return;
+    }
+    callback(new Error('Origin is not allowed'));
+  },
+  credentials: true,
+}));
+
+app.use(express.json({ limit: process.env.JSON_BODY_LIMIT || '1mb' }));
+
+app.use((req, res, next) => {
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+    const origin = req.get('origin');
+    if (origin) {
+      let allowed = false;
+      try {
+        allowed = new URL(origin).hostname === req.hostname;
+      } catch {}
+      const configured = allowedOrigins.includes(origin);
+      if (!allowed && !configured) {
+        res.status(403).json({ error: 'Origin is not allowed' });
+        return;
+      }
+    }
+  }
+  next();
+});
+
+app.use((req, res, next) => {
+  res.on('finish', () => {
+    if (res.statusCode >= 400) {
+      console.warn(JSON.stringify({
+        event: 'http_error',
+        method: req.method,
+        path: req.originalUrl,
+        status: res.statusCode,
+        userId: req.user?.id,
+        ip: req.ip,
+      }));
+    }
+  });
+  next();
+});
+
+const apiLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: Number(process.env.API_RATE_LIMIT || 120),
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+});
+app.use('/api', apiLimiter);
 
 app.get('/', (req, res) => {
   res.send('Server is running');

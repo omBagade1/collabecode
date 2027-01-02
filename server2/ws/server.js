@@ -9,7 +9,10 @@ const {
   writeTerminal,
   resizeTerminal,
   killTerminal,
+  getWorkspaceTerminalIds,
 } = require('../utils/terminal');
+const { authRequired, verifyWebSocketToken } = require('../middleware/auth');
+const { getMembership } = require('../utils/memberships');
 
 const HEARTBEAT_MS = 30000;
 const COLLAB_SAVE_DELAY_MS = 250;
@@ -17,6 +20,7 @@ const rooms = new Map();
 const participants = new Map();
 const collaborativeDocs = new Map();
 let wssInstance = null;
+let shuttingDownWorkspaces = new Set();
 
 function send(ws, payload) {
   if (ws.readyState === WebSocket.OPEN) {
@@ -77,6 +81,7 @@ async function getCollaborativeDoc(workspaceId, filePath) {
       version: 0,
       savedVersion: 0,
       savedContent: '',
+      invalidated: false,
     };
     state.ready = readFile(workspaceId, filePath).then((file) => {
       state.savedContent = file.content;
@@ -96,9 +101,15 @@ async function getCollaborativeDoc(workspaceId, filePath) {
 }
 
 function persistCollaborativeDoc(state) {
+  if (state.invalidated) {
+    return state.saveChain;
+  }
   const content = state.doc.getText('content').toString();
   const version = state.version;
   state.saveChain = state.saveChain.then(async () => {
+    if (state.invalidated) {
+      return;
+    }
     await writeFile(state.workspaceId, state.filePath, content);
     state.savedContent = content;
     state.savedVersion = version;
@@ -131,7 +142,7 @@ async function syncExternalFile(workspaceId, event) {
     return;
   }
   const state = collaborativeDocs.get(getCollabKey(workspaceId, event.path));
-  if (!state) {
+  if (!state || state.invalidated) {
     return;
   }
 
@@ -196,6 +207,44 @@ function closeWorkspace(workspaceId) {
   }
 }
 
+function invalidateWorkspaceCollaborativeDocs(workspaceId) {
+  shuttingDownWorkspaces.add(workspaceId);
+  for (const [key, state] of collaborativeDocs) {
+    if (state.workspaceId !== workspaceId) {
+      continue;
+    }
+    if (state.saveTimer) {
+      clearTimeout(state.saveTimer);
+      state.saveTimer = null;
+    }
+    state.invalidated = true;
+    collaborativeDocs.delete(key);
+    state.doc.destroy();
+  }
+}
+
+function invalidateCollaborativeDocs(workspaceId, pathPrefix) {
+  if (typeof pathPrefix !== 'string' || !pathPrefix) {
+    return;
+  }
+  for (const [key, state] of collaborativeDocs) {
+    const matches =
+      state.workspaceId === workspaceId &&
+      (state.filePath === pathPrefix ||
+        state.filePath.startsWith(`${pathPrefix}/`));
+    if (!matches) {
+      continue;
+    }
+    if (state.saveTimer) {
+      clearTimeout(state.saveTimer);
+      state.saveTimer = null;
+    }
+    state.invalidated = true;
+    collaborativeDocs.delete(key);
+    state.doc.destroy();
+  }
+}
+
 async function releaseCollaborativeDoc(state, ws) {
   const cursor = state.cursors.get(ws.collabParticipantId);
   if (cursor) {
@@ -230,6 +279,10 @@ async function releaseCollaborativeDoc(state, ws) {
 }
 
 async function handleMessage(ws, connectionId, workspaceId, raw) {
+  if (raw.length > 3_000_000) {
+    send(ws, { type: 'error', error: 'WebSocket message is too large' });
+    return;
+  }
   let msg;
   try {
     msg = JSON.parse(raw.toString());
@@ -351,6 +404,10 @@ async function handleMessage(ws, connectionId, workspaceId, raw) {
     }
 
     case 'collab:update': {
+      if (ws.workspaceRole === 'viewer') {
+        send(ws, { type: 'collab:error', error: 'Viewer role cannot edit files' });
+        return;
+      }
       if (
         typeof msg.path !== 'string' ||
         typeof msg.update !== 'string' ||
@@ -399,6 +456,15 @@ async function handleMessage(ws, connectionId, workspaceId, raw) {
     }
 
     case 'terminal:start':
+      if (ws.workspaceRole === 'viewer') {
+        send(ws, { type: 'error', error: 'Viewer role cannot use terminals' });
+        return;
+      }
+      const workspaceTerminalCount = getWorkspaceTerminalIds(workspaceId).length;
+      if (workspaceTerminalCount >= Number(process.env.MAX_TERMINALS_PER_WORKSPACE || 5)) {
+        send(ws, { type: 'error', error: 'Workspace terminal limit reached' });
+        return;
+      }
       try {
         createTerminal(
           connectionId,
@@ -438,7 +504,11 @@ async function handleMessage(ws, connectionId, workspaceId, raw) {
 }
 
 function setupWebSocket(server) {
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  const wss = new WebSocketServer({
+    server,
+    path: '/ws',
+    maxPayload: 3_000_000,
+  });
   wssInstance = wss;
 
   const heartbeat = setInterval(() => {
@@ -474,6 +544,27 @@ function setupWebSocket(server) {
 
       if (!exists) {
         ws.close(1008, 'Workspace not found');
+        return;
+      }
+
+      const origin = req.headers.origin;
+      if (
+        origin &&
+        process.env.CORS_ORIGINS &&
+        !process.env.CORS_ORIGINS.split(',').map((item) => item.trim()).includes(origin)
+      ) {
+        ws.close(1008, 'Origin not allowed');
+        return;
+      }
+
+      const token = url.searchParams.get('access_token');
+      const user = await verifyWebSocketToken(token);
+      ws.userId = user.id;
+      ws.workspaceRole = authRequired()
+        ? getMembership(workspaceId, user.id)
+        : 'owner';
+      if (authRequired() && !ws.workspaceRole) {
+        ws.close(1008, 'Forbidden');
         return;
       }
     } catch (err) {
@@ -567,5 +658,7 @@ module.exports = {
   broadcast,
   startWorkspaceWatcher,
   closeWorkspace,
+  invalidateCollaborativeDocs,
+  invalidateWorkspaceCollaborativeDocs,
   closeWebSocket,
 };

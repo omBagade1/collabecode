@@ -4,6 +4,19 @@ const { getWorkspacePath } = require('./workspace');
 const terminals = new Map();
 const terminalWorkspaces = new Map();
 const terminalExitWaiters = new Map();
+const terminalStartedAt = new Map();
+const MAX_TERMINAL_LIFETIME_MS = Number(process.env.TERMINAL_MAX_LIFETIME_MS || 3600000);
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, proc] of terminals) {
+    if (now - (terminalStartedAt.get(id) || now) >= MAX_TERMINAL_LIFETIME_MS) {
+      try {
+        proc.kill();
+      } catch {}
+    }
+  }
+}, 60_000).unref();
 
 function getDefaultShell() {
   if (process.platform === 'win32') {
@@ -43,6 +56,7 @@ function createTerminal(id, workspaceId, options = {}, onData, onExit) {
   });
 
   terminals.set(id, proc);
+  terminalStartedAt.set(id, Date.now());
   terminalWorkspaces.set(id, { workspaceId, proc });
   terminalExitWaiters.set(id, { promise: exitPromise, resolve: resolveExit, proc });
 
@@ -56,6 +70,7 @@ function createTerminal(id, workspaceId, options = {}, onData, onExit) {
     if (terminals.get(id) === proc) {
       terminals.delete(id);
     }
+    terminalStartedAt.delete(id);
     if (terminalWorkspaces.get(id)?.proc === proc) {
       terminalWorkspaces.delete(id);
     }
@@ -100,6 +115,7 @@ function killTerminal(id) {
     return false;
   }
   terminals.delete(id);
+  terminalStartedAt.delete(id);
   try {
     proc.kill();
   } catch {
@@ -135,6 +151,12 @@ function killAllTerminals() {
   }
 }
 
+function getWorkspaceTerminalIds(workspaceId) {
+  return Array.from(terminalWorkspaces)
+    .filter(([, record]) => record.workspaceId === workspaceId)
+    .map(([id]) => id);
+}
+
 module.exports = {
   createTerminal,
   writeTerminal,
@@ -142,4 +164,5 @@ module.exports = {
   killTerminal,
   killWorkspaceTerminals,
   killAllTerminals,
+  getWorkspaceTerminalIds,
 };
